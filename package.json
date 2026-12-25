@@ -1,0 +1,12 @@
+{
+  "name": "workers-blood-poc",
+  "private": true,
+  "scripts": {
+    "build:wasm": "blood build workers_poc.root --cdylib --target wasm32-unknown-unknown -o src/worker.wasm",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  }
+}

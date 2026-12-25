@@ -1,0 +1,69 @@
+/// Cloudflare Workers PoC in freestanding Blood wasm32.
+///
+/// The JS entry allocates input buffers with `blood_alloc`, calls `wp_start`, reads the returned
+/// effect frame with `wp_out`, performs async I/O (for `.Fetch`) in JS, and calls `wp_resume` with
+/// the result. Effect frame layout: one tag byte, then payload bytes:
+///   0 = Respond (payload: response body)
+///   1 = Fetch   (payload: URL to fetch)
+namespace workers_poc;
+
+struct State {
+    out: Vec<u8>
+}
+
+/// Keep-alive entry so the cdylib build has a root.
+pub fn root() {}
+
+@export("wp_open")
+pub fn wp_open() -> u64 {
+    std.hot.box_new<State>(State { out: Vec.new<u8>() })
+}
+
+@export("wp_close")
+pub fn wp_close(handle: u64) {
+    let _ = std.hot.try_box_drop<State>(handle)
+}
+
+@export("wp_start")
+pub fn wp_start(handle: u64, input: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.out.clear()
+    let text = std.text.from_utf8_lossy(input)
+    if text.starts_with("fetch:") {
+        s.out.push(1u8)
+        let url = text[6u64..text.len()].trim()
+        s.out.push_str(url)
+    } else {
+        s.out.push(0u8)
+        s.out.push_str("hello from Blood wasm on Cloudflare Workers: ")
+        s.out.push_str(text)
+    }
+    s.out.len().to_u32()
+}
+
+@export("wp_resume")
+pub fn wp_resume(handle: u64, body: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.out.clear()
+    s.out.push(0u8)
+    let text = std.text.from_utf8_lossy(body)
+    let preview: str = if text.len() > 120u64 {
+        text[0u64..text.floor_char_boundary(120u64)].clone()
+    } else {
+        text.clone()
+    }
+    s.out.push_str("fetched ${body.len()} bytes:\n")
+    s.out.push_str(preview)
+    s.out.len().to_u32()
+}
+
+@export("wp_out")
+pub fn wp_out(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = if s.out.len() < out.len() { s.out.len() } else { out.len() }
+    for i in 0u64..n { out[i] = s.out[i] }
+    n.to_u32()
+}

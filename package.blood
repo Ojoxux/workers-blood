@@ -1,0 +1,10 @@
+/// `workers-blood`: Cloudflare Workers bridge PoC — a freestanding Blood wasm32 module whose
+/// exported step functions return effect frames that a thin JS Worker entry drives.
+Package {
+    name: "workers-blood"
+    src: "src"
+    entry: "workers_poc.root"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["wp_*"] }
+}
