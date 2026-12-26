@@ -262,3 +262,27 @@ pub fn DurableObjectStub.fetch(stub: DurableObjectStub, req: Request) -> Respons
     }
     Response.decode(payload)?
 }
+
+/// Runs `sql` against the Durable Object's SQLite storage (no parameters) and returns the rows
+/// as JSON text.
+pub fn Storage.sql(st: Storage, sql: str) -> str needs { Host } fails { Error } {
+    let none: [workers.D1Value] = []
+    st.sql_with_params(sql, none)?
+}
+
+/// Runs `sql` with bound `params` and returns the rows as JSON text.
+pub fn Storage.sql_with_params(st: Storage, sql: str, params: [D1Value]) -> str needs { Host } fails { Error } {
+    let pw = Writer.new()
+    encode_d1_params(params, mut pw)
+    let encoded = pw.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_sql(st.handle, std.bytes.of_str(sql), encoded, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "storage sql returned no rows" }
+    }
+    let r = Reader.new(payload)
+    r.get_str()?
+}

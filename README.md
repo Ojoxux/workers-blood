@@ -111,12 +111,12 @@ export default serve(wasm);
 - WebSockets: `req.websocket()`, `accept`, `send`, `send_bytes`, `close`.
 - Streaming responses: `env.stream(status, headers)`, `Stream.write`, `write_text`, `close`.
 - Durable Objects: `storage()` with `get`, `put`, `get_bytes`, `put_bytes`, `delete`, `list`,
-  `get_alarm`, `set_alarm`, `delete_alarm`, `delete_all`; `env.durable(name).get(id).fetch(req)`.
+  `get_alarm`, `set_alarm`, `delete_alarm`, `delete_all`, `sql`, `sql_with_params`;
+  `env.durable(name).get(id).fetch(req)`.
 
 ## Known limitations
 
 - Request bodies are buffered (not streamed) before the handler runs.
-- Durable Object SQL storage (`ctx.storage.sql`), DO WebSocket hibernation (`ctx.acceptWebSocket`),
-  RPC (`WorkerEntrypoint`) and other specialized bindings (AI, Vectorize, Hyperdrive, ...) are
-  not wrapped yet.
+- DO WebSocket hibernation (`ctx.acceptWebSocket`), RPC (`WorkerEntrypoint`) and other
+  specialized bindings (AI, Vectorize, Hyperdrive, ...) are not wrapped yet.
 - Blood alpha workarounds live in `docs/blood-issues.md`.

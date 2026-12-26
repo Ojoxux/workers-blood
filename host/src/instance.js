@@ -69,6 +69,7 @@ const SUSPENDING = new Set([
   "wb_do_get",
   "wb_do_fetch",
   "wb_service_fetch",
+  "wb_storage_sql",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -611,6 +612,21 @@ export class WorkerInstance {
         return this.op(outPtr, outCap, async () => {
           await this.storage(stateHandle).deleteAll();
           return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_storage_sql: async (stateHandle, sqlPtr, sqlLen, paramsPtr, paramsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const storage = this.storage(stateHandle);
+          if (!storage.sql || typeof storage.sql.exec !== "function") {
+            throw new Error("this Durable Object has no SQL storage (use new_sqlite_classes)");
+          }
+          const sql = decoder.decode(this.read(sqlPtr, sqlLen));
+          const params = decodeD1Params(this.read(paramsPtr, paramsLen));
+          const cursor = storage.sql.exec(sql, ...params);
+          const rows = typeof cursor.toArray === "function" ? cursor.toArray() : [...cursor];
+          const w = new Writer();
+          w.str(JSON.stringify(rows));
+          return replyOk(w.finish());
         });
       },
       wb_do_get: async (nsHandle, namePtr, nameLen, outPtr, outCap) => {

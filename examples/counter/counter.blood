@@ -8,6 +8,15 @@ fn handle(req: workers.Request, env: workers.Env, do_state: workers.DurableState
         storage.set_alarm(1700000000000)?
         return workers.Response.text(200, "armed")
     }
+    if path == "/sql" {
+        let _ = storage.sql("CREATE TABLE IF NOT EXISTS hits (n INTEGER)")?
+        if req.method == "POST" {
+            let _ = storage.sql("INSERT INTO hits VALUES (1)")?
+            return workers.Response.text(201, "inserted")
+        }
+        let rows = storage.sql("SELECT COUNT(*) AS c FROM hits")?
+        return workers.Response.text(200, rows)
+    }
     let stored = storage.get("count")?
     let n = match stored {
         .Some(text) => std.num.parse_u64(text) ?? 0u64
@@ -30,11 +39,12 @@ fn on_alarm(do_state: workers.DurableState) -> Result<(), workers.Error> needs {
 }
 
 fn info(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
-    if req.path() == "/do" {
+    if req.path() == "/do" || req.path() == "/do/sql" {
         let ns = env.durable("COUNTER")?
         let name = req.query("name") ?? "default"
         let stub = ns.get(name)?
-        let inner = workers.Request.new(req.method, "https://do/")
+        let inner_url = if req.path() == "/do/sql" { "https://do/sql" } else { "https://do/" }
+        let inner = workers.Request.new(req.method, inner_url)
         return stub.fetch(inner)?
     }
     workers.Response.text(200, "counter: this Worker hosts the Counter Durable Object")
