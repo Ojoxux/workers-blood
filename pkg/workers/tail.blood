@@ -1,0 +1,38 @@
+namespace workers;
+
+/// One trace item passed to a tail handler, as JSON text.
+pub struct TailEvent {
+    pub json: str
+}
+
+fn decode_tail(data: [u8]) -> Vec<TailEvent> fails { Error } {
+    let r = Reader.new(data)
+    let count = r.get_u32()?
+    let events = Vec.with_capacity<TailEvent>(count.to_u64())
+    for _ in 0..count.to_u64() {
+        events.push(TailEvent { json: r.get_str()? })
+    }
+    events
+}
+
+/// Runs `handler` for one tail batch. Use from an `@export("worker_tail")` entry:
+///   workers.serve_tail(state, call, input, mut out) { events, env => inspect(events, env) }
+@inline
+pub fn serve_tail(
+    state: u64,
+    call: u32,
+    input: [u8],
+    mut out: [u8],
+    handler: (Vec<TailEvent>, Env) -> Result<(), Error>,
+) -> u32 needs { Host } {
+    let resp = match try decode_tail(input) {
+        .Ok(events) => match handler(events, Env.new(call)) {
+            .Ok(_) => Response.empty(200)
+            .Err(e) => Response.error(500, e.message())
+        }
+        .Err(e) => Response.error(400, "bad tail input: ${e.message()}")
+    }
+    let w = Writer.new()
+    resp.encode(mut w)
+    store_reply(state, move w.finish(), mut out)
+}

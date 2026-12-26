@@ -396,6 +396,26 @@ export class WorkerInstance {
           return replyOk(new Uint8Array(0));
         });
       },
+      wb_wait_until_fetch: (reqPtr, reqLen, outPtr, outCap) => {
+        try {
+          const req = decodeRequest(this.read(reqPtr, reqLen));
+          const init = { method: req.method, headers: req.headers };
+          if (req.body.length > 0 && req.method !== "GET" && req.method !== "HEAD") {
+            init.body = req.body;
+          }
+          const promise = Promise.resolve()
+            .then(() => this.fetchImpl(new Request(req.url, init)))
+            .then((r) => r.arrayBuffer());
+          if (this.ctx && typeof this.ctx.waitUntil === "function") {
+            this.ctx.waitUntil(promise);
+          } else {
+            promise.catch(() => {});
+          }
+          return this.reply(outPtr, outCap, replyOk(new Uint8Array(0)));
+        } catch (e) {
+          return this.reply(outPtr, outCap, replyErr(errorMessage(e)));
+        }
+      },
     };
 
     const imports = { env: {} };
@@ -500,11 +520,12 @@ export class WorkerInstance {
   // Runs one exported handler: calls `makeInput(call)` to encode the input (handles it allocates
   // belong to this call), copies it into wasm memory, awaits the promising export, drains the
   // reply with worker_out when it did not fit, and decodes the Response frame.
-  async invoke(name, env, makeInput) {
+  async invoke(name, env, ctx, makeInput) {
     this.start();
     const fn = this.handlers[name];
     if (!fn) throw new Error(`the wasm module does not export ${name}`);
     this.env = env;
+    this.ctx = ctx;
     const call = this.nextCall;
     this.nextCall = (this.nextCall + 1) & 0xffff;
     if (this.nextCall === 0) this.nextCall = 1;
@@ -538,7 +559,7 @@ export class WorkerInstance {
       headers: request.headers,
       body,
     });
-    const resp = await this.invoke("worker_fetch", env, () => input);
+    const resp = await this.invoke("worker_fetch", env, ctx, () => input);
     const hasBody = !NULL_BODY_STATUSES.has(resp.status);
     return new Response(hasBody ? resp.body : null, { status: resp.status, headers: resp.headers });
   }
@@ -548,12 +569,12 @@ export class WorkerInstance {
     w.str(controller.cron ?? "");
     w.u64(controller.scheduledTime ?? 0);
     const input = w.finish();
-    const resp = await this.invoke("worker_scheduled", env, () => input);
+    const resp = await this.invoke("worker_scheduled", env, ctx, () => input);
     if (resp.status >= 400) throw new Error(decoder.decode(resp.body));
   }
 
   async queue(batch, env = {}, ctx = {}) {
-    const resp = await this.invoke("worker_queue", env, (call) => {
+    const resp = await this.invoke("worker_queue", env, ctx, (call) => {
       const w = new Writer();
       w.str(batch.queue ?? "");
       const messages = batch.messages ?? [];
@@ -570,6 +591,26 @@ export class WorkerInstance {
       }
       return w.finish();
     });
+    if (resp.status >= 400) throw new Error(decoder.decode(resp.body));
+  }
+
+  async tail(events, env = {}, ctx = {}) {
+    const list = events ?? [];
+    const input = (() => {
+      const w = new Writer();
+      w.u32(list.length);
+      for (const ev of list) {
+        let json;
+        try {
+          json = JSON.stringify(ev);
+        } catch {
+          json = "{}";
+        }
+        w.str(json);
+      }
+      return w.finish();
+    })();
+    const resp = await this.invoke("worker_tail", env, ctx, () => input);
     if (resp.status >= 400) throw new Error(decoder.decode(resp.body));
   }
 }

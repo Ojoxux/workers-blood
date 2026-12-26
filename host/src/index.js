@@ -16,6 +16,9 @@ export function serve(module, options = {}) {
   if (instance.hasHandler("worker_queue")) {
     worker.queue = (batch, env, ctx) => instance.queue(batch, env, ctx);
   }
+  if (instance.hasHandler("worker_tail")) {
+    worker.tail = (events, env, ctx) => instance.tail(events, env, ctx);
+  }
   return worker;
 }
 
