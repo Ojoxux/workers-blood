@@ -39,3 +39,41 @@ pub fn Request.decode(data: [u8]) -> Request fails { Error } {
     let body = r.get_bytes()?
     Request { method: method, url: url, headers: headers, body: body }
 }
+
+/// The path part of the URL: everything after the authority and before `?` or `#`.
+pub fn Request.path(r: Request) -> str {
+    let url = r.url
+    let start = 0u64
+    if url.starts_with("http://") {
+        start = 7
+        start = url.find_from("/", start) ?? url.len()
+    } else if url.starts_with("https://") {
+        start = 8
+        start = url.find_from("/", start) ?? url.len()
+    }
+    let end = url.len()
+    let q = url.find("?") ?? url.len()
+    if q < end { end = q }
+    let h = url.find("#") ?? url.len()
+    if h < end { end = h }
+    if start >= end { return "/" }
+    url[start..end]
+}
+
+/// The value of query parameter `name` in the request URL, or `None`.
+pub fn Request.query(r: Request, name: str) -> Option<str> {
+    let url = r.url.clone()
+    let found = try url.find("?")
+    let .Some(q) = found.ok() else { return .None }
+    let h = url.find("#") ?? url.len()
+    let end = if h < q { q } else { h }
+    let query = url[q + 1..end].clone()
+    for pair in query.split("&") {
+        let eq = pair.find("=") ?? pair.len()
+        if pair[0..eq] == name {
+            if eq == pair.len() { return .Some("") }
+            return .Some(pair[eq + 1..pair.len()].clone())
+        }
+    }
+    .None
+}
