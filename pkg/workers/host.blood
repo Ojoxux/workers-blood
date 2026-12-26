@@ -22,6 +22,11 @@ pub extern service Host {
     fn kv_put(handle: u32, key: [u8], value: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_kv_put"
     fn kv_delete(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_kv_delete"
     fn kv_list(handle: u32, opts: [u8], mut out: [u8]) -> u32 = "wb_kv_list"
+    fn r2_get(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_r2_get"
+    fn r2_head(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_r2_head"
+    fn r2_put(handle: u32, key: [u8], value: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_r2_put"
+    fn r2_delete(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_r2_delete"
+    fn r2_list(handle: u32, opts: [u8], mut out: [u8]) -> u32 = "wb_r2_list"
 }
 
 /// A parsed host reply envelope.
