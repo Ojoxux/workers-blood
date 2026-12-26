@@ -288,3 +288,10 @@ test("streaming response delivers chunks while the handler is still running", as
   const end = await reader.read();
   assert.equal(end.done, true);
 });
+
+test("service bindings forward requests to another Worker", async () => {
+  const inst = makeInstance();
+  const OTHER = { fetch: async (req) => new Response(`hi from ${req.url}`, { status: 200 }) };
+  const r = await inst.fetch(new Request("https://example.com/svc"), { OTHER });
+  assert.equal(await r.text(), "service said: hi from https://other.internal/hello");
+});
