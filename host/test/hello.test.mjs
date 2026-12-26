@@ -264,3 +264,27 @@ test("WebSocket upgrade, message echo and close", async () => {
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(client.peer.closed, { code: 1000, reason: "bye" });
 });
+
+test("streaming response delivers chunks while the handler is still running", async () => {
+  let releaseFetch;
+  const gate = new Promise((r) => {
+    releaseFetch = r;
+  });
+  const inst = makeInstance({
+    fetch: async () => {
+      await gate;
+      return new Response("ok");
+    },
+  });
+  const resp = await inst.fetch(new Request("https://example.com/stream"), {});
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get("content-type"), "text/event-stream");
+  const reader = resp.body.getReader();
+  const first = await reader.read();
+  assert.equal(new TextDecoder().decode(first.value), "data: one\n\n");
+  releaseFetch();
+  const second = await reader.read();
+  assert.equal(new TextDecoder().decode(second.value), "data: two\n\n");
+  const end = await reader.read();
+  assert.equal(end.done, true);
+});

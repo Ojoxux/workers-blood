@@ -143,6 +143,20 @@ fn handle_queue(req: workers.Request, env: workers.Env) -> workers.Response need
     workers.Response.text(200, "queue route")
 }
 
+// Blood bug workaround: a function that mixes suspending calls with Stream ops must not be inlined
+// into its caller, or concurrent JSPI invocations trap with double_free.
+@inline(never)
+fn handle_stream(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let headers = workers.Headers.new()
+    headers.set("content-type", "text/event-stream")
+    let s = env.stream(200, headers)?
+    s.write_text("data: one\n\n")?
+    let _ = workers.fetch_url("https://example.com/")?
+    s.write_text("data: two\n\n")?
+    s.close()?
+    workers.Response.empty(200)
+}
+
 fn handle_ws(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
     let .Some(ws) = req.websocket() else { return workers.Response.text(426, "upgrade required") }
     ws.accept()?
@@ -172,6 +186,9 @@ fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { wo
     let path = req.path()
     if path == "/ws" {
         return handle_ws(req, env)?
+    }
+    if path == "/stream" {
+        return handle_stream(req, env)?
     }
     if path.starts_with("/queue") {
         return handle_queue(req, env)?
