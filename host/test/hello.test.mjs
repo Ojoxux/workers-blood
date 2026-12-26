@@ -244,3 +244,23 @@ test("tail handler receives events as JSON", async () => {
   await worker.tail([{ event: { request: { url: "https://example.com/" } }, outcome: "ok" }, { outcome: "exception" }], { CACHE: kv }, {});
   assert.equal(await kv.get("tail"), "2");
 });
+
+import { FakeWebSocketPair } from "./fake-websocket.mjs";
+
+test("WebSocket upgrade, message echo and close", async () => {
+  const inst = new WorkerInstance(module, {
+    WebSocketPair: FakeWebSocketPair,
+    upgradeResponse: (webSocket) => ({ status: 101, webSocket }),
+  }).start();
+  const resp = await inst.fetch(new Request("https://example.com/ws", { headers: { Upgrade: "websocket" } }), {});
+  assert.equal(resp.status, 101);
+  const client = resp.webSocket;
+  assert.ok(client);
+  assert.deepEqual(client.received, ["welcome to blood ws"]);
+  client.send("ping");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(client.received, ["welcome to blood ws", "echo: ping"]);
+  client.send("close");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(client.peer.closed, { code: 1000, reason: "bye" });
+});

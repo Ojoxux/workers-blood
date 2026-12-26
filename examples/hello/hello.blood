@@ -143,8 +143,36 @@ fn handle_queue(req: workers.Request, env: workers.Env) -> workers.Response need
     workers.Response.text(200, "queue route")
 }
 
+fn handle_ws(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let .Some(ws) = req.websocket() else { return workers.Response.text(426, "upgrade required") }
+    ws.accept()?
+    ws.send("welcome to blood ws")?
+    workers.Response.empty(101)
+}
+
+fn on_ws_message(ws: workers.WebSocket, msg: workers.WsMessage) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        let text = msg.text() ?? "<binary>"
+        if text == "close" {
+            ws.close(1000, "bye")?
+        } else {
+            ws.send("echo: $text")?
+        }
+        ()
+    }
+}
+
+fn on_ws_close(ws: workers.WebSocket, close: workers.WsClose) -> Result<(), workers.Error> needs { workers.Host } {
+    let _ = ws
+    let _ = close
+    .Ok(())
+}
+
 fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
     let path = req.path()
+    if path == "/ws" {
+        return handle_ws(req, env)?
+    }
     if path.starts_with("/queue") {
         return handle_queue(req, env)?
     }
@@ -236,6 +264,16 @@ fn on_tail(events: Vec<workers.TailEvent>, env: workers.Env) -> Result<(), worke
 @export("worker_tail")
 pub fn wb_tail(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
     workers.serve_tail(state, call, input, mut out) { events, env => on_tail(events, env) }
+}
+
+@export("worker_ws_message")
+pub fn wb_ws_message(state: u64, call: u32, ws: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_ws_message(state, call, ws, input, mut out) { sock, msg => on_ws_message(sock, msg) }
+}
+
+@export("worker_ws_close")
+pub fn wb_ws_close(state: u64, call: u32, ws: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_ws_close(state, call, ws, input, mut out) { sock, close => on_ws_close(sock, close) }
 }
 
 pub fn main() {}
