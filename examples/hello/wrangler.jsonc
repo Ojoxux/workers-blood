@@ -6,5 +6,8 @@
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
     "GREETING": "hello"
+  },
+  "triggers": {
+    "crons": ["*/5 * * * *"]
   }
 }

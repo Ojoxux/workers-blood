@@ -178,3 +178,27 @@ test("D1 raw, run, batch and exec work", async () => {
   r = await inst.fetch(new Request("https://example.com/d1/exec", { method: "POST", body: "CREATE TABLE t(x)" }), env);
   assert.equal(await r.text(), "3:1.25");
 });
+
+import { serve } from "../src/index.js";
+
+test("serve() exposes fetch and scheduled handlers", () => {
+  const worker = serve(module);
+  assert.equal(typeof worker.fetch, "function");
+  assert.equal(typeof worker.scheduled, "function");
+  assert.equal(typeof worker.queue, "undefined");
+});
+
+test("scheduled handler receives cron and scheduled time", async () => {
+  const worker = serve(module);
+  const kv = new FakeKV();
+  await worker.scheduled({ cron: "*/5 * * * *", scheduledTime: 1700000000000 }, { CACHE: kv }, {});
+  assert.equal(await kv.get("last-cron"), "*/5 * * * *@1700000000000");
+});
+
+test("scheduled handler failure rejects", async () => {
+  const worker = serve(module);
+  await assert.rejects(
+    () => worker.scheduled({ cron: "* * * * *", scheduledTime: 1 }, {}, {}),
+    /CACHE/,
+  );
+});

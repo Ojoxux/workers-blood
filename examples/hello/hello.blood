@@ -159,4 +159,17 @@ pub fn wb_fetch(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs 
     workers.serve_fetch(state, call, input, mut out) { req, env => try handle(req, env) }
 }
 
+fn on_cron(ev: workers.ScheduledEvent, env: workers.Env) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        let kv = env.kv("CACHE")?
+        kv.put_text("last-cron", "${ev.cron}@${ev.scheduled_time}")?
+        ()
+    }
+}
+
+@export("worker_scheduled")
+pub fn wb_scheduled(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_scheduled(state, call, input, mut out) { ev, env => on_cron(ev, env) }
+}
+
 pub fn main() {}
