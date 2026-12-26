@@ -226,3 +226,21 @@ test("queue consumer acks, retries and leaves messages", async () => {
   assert.deepEqual(state.acked, ["msg-0", "msg-3"]);
   assert.deepEqual(state.retried, [{ id: "msg-1", delay: 5 }]);
 });
+
+test("wait_until_fetch registers the fetch with ctx.waitUntil", async () => {
+  const inst = makeInstance({ fetch: async (req) => new Response("bg:" + req.url) });
+  const pending = [];
+  const ctx = { waitUntil(p) { pending.push(p); } };
+  const r = await inst.fetch(new Request("https://example.com/wait"), {}, ctx);
+  assert.equal(r.status, 202);
+  assert.equal(await r.text(), "started");
+  assert.equal(pending.length, 1);
+  await pending[0];
+});
+
+test("tail handler receives events as JSON", async () => {
+  const worker = serve(module);
+  const kv = new FakeKV();
+  await worker.tail([{ event: { request: { url: "https://example.com/" } }, outcome: "ok" }, { outcome: "exception" }], { CACHE: kv }, {});
+  assert.equal(await kv.get("tail"), "2");
+});

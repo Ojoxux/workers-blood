@@ -170,6 +170,10 @@ fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { wo
         let .Some(value) = env.var(name)? else { return workers.Response.text(404, "unset") }
         return workers.Response.text(200, value)
     }
+    if path == "/wait" {
+        workers.wait_until_fetch_url("https://example.com/background")?
+        return workers.Response.text(202, "started")
+    }
     workers.Response.text(200, "hello from Blood on Workers")
 }
 
@@ -219,6 +223,19 @@ fn on_queue(batch: workers.QueueBatch, env: workers.Env) -> Result<(), workers.E
 @export("worker_queue")
 pub fn wb_queue(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
     workers.serve_queue(state, call, input, mut out) { batch, env => on_queue(batch, env) }
+}
+
+fn on_tail(events: Vec<workers.TailEvent>, env: workers.Env) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        let kv = env.kv("CACHE")?
+        kv.put_text("tail", "${events.len()}")?
+        ()
+    }
+}
+
+@export("worker_tail")
+pub fn wb_tail(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_tail(state, call, input, mut out) { events, env => on_tail(events, env) }
 }
 
 pub fn main() {}
