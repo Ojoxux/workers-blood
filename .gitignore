@@ -1,6 +1,5 @@
 node_modules/
 .wrangler/
-src/worker.wasm
 .direnv/
 .blood/
 examples/*/worker.wasm

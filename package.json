@@ -1,10 +1,13 @@
 {
-  "name": "workers-blood-poc",
+  "name": "workers-blood",
   "private": true,
   "scripts": {
-    "build:wasm": "blood build workers_poc.root --cdylib --target wasm32-unknown-unknown -o src/worker.wasm",
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "build:examples": "./scripts/build-example.sh hello && ./scripts/build-example.sh counter",
+    "test:blood": "PATH=\"$HOME/.blood/bin:$PATH\" blood test pkg/workers",
+    "test:host": "node --test host/test/",
+    "test": "npm run test:blood && npm run build:examples && npm run test:host",
+    "dev:hello": "cd examples/hello && ../../node_modules/.bin/wrangler dev",
+    "dev:counter": "cd examples/counter && ../../node_modules/.bin/wrangler dev"
   },
   "devDependencies": {
     "wrangler": "^4.177.0"

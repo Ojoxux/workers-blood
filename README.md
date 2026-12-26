@@ -1,12 +1,122 @@
 # workers-blood
 
-PoC: run a Blood wasm32 module on Cloudflare Workers.
+Write Cloudflare Workers in [Blood](https://blood-lang.org): the Worker logic is a Blood wasm32
+module, and a small JS host drives it through JSPI (WebAssembly JavaScript Promise Integration),
+so Blood code calls `fetch`, KV, R2, D1, Queues, Durable Objects, ... as ordinary synchronous
+functions.
 
-## Build and run
+```
+Blood handler  ──▶  pkg/workers (SDK types + Host imports)  ──JSPI──▶  host/ (JS driver)
+                                                                          │
+                                                        Cloudflare Workers runtime (workerd)
+```
+
+## Layout
+
+- `pkg/workers/` — Blood SDK package: `Request`, `Response`, `Headers`, `Env` (vars/secrets,
+  KV, R2, D1, Queues, Durable Objects, Service bindings), `fetch`, WebSockets, streaming
+  responses, and the handler helpers (`serve_fetch`, `serve_scheduled`, `serve_queue`,
+  `serve_tail`, `serve_ws_message`, `serve_ws_close`, `serve_do_fetch`, `serve_do_alarm`).
+- `host/` — JS host package (`workers-blood`): `serve(wasmModule)` returns the Worker default
+  export; `durableObject(wasmModule)` returns a Durable Object class. Includes an in-memory test
+  harness (Node, JSPI enabled by default).
+- `examples/hello/` — a Worker using fetch, vars, KV, R2, D1, Queues, cron, tail, WebSockets,
+  streaming and Service bindings.
+- `examples/counter/` — a Durable Object counter (`storage`, `alarm`, namespace binding).
+- `docs/blood-issues.md` — Blood 0.0.23 alpha issues found while building this.
+
+## Requirements
+
+- Blood 0.0.23 (`blood` on `PATH`; this repo uses `$HOME/.blood/bin`), Clang + `wasm-ld`
+  (provided by `nix develop`), Node 24.20+ (JSPI), Wrangler 4.
+- Blood has no wasm-only linker flag, so wasm builds go through `scripts/wasm-ld`
+  (`BLOOD_WASM_LD`) which adds `--allow-undefined`. See `docs/blood-issues.md` #1.
+
+## Build and test
 
 ```sh
 nix develop
-npm run build:wasm
 npm install
-npm run dev
+npm test            # Blood unit tests, build both examples, run Node host tests
+npm run dev:hello   # wrangler dev for examples/hello
+npm run dev:counter # wrangler dev for examples/counter
 ```
+
+## Writing a Worker
+
+`examples/hello/hello.blood`:
+
+```blood
+fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let kv = env.kv("CACHE")?
+    let .Some(hits) = kv.get_text("hits")? else { return workers.Response.text(200, "first hit") }
+    workers.Response.text(200, "hits: $hits")
+}
+
+@export("worker_open")
+pub fn wb_open() -> u64 { workers.open() }
+
+@export("worker_close")
+pub fn wb_close(handle: u64) { workers.close(handle) }
+
+@export("worker_out")
+pub fn wb_out(handle: u64, mut out: [u8]) -> u32 { workers.out(handle, mut out) }
+
+@export("worker_fetch")
+pub fn wb_fetch(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_fetch(state, call, input, mut out) { req, env => try handle(req, env) }
+}
+```
+
+(`worker_open`/`worker_close`/`worker_out` are needed in every worker because Blood only roots
+`@export`s of the built package, not of dependencies; see `docs/blood-issues.md` #2.)
+
+Add other handlers only if you need them: `worker_scheduled` (`workers.serve_scheduled`),
+`worker_queue` (`workers.serve_queue`), `worker_tail` (`workers.serve_tail`),
+`worker_ws_message`/`worker_ws_close` (`workers.serve_ws_message`/`serve_ws_close`), and for a
+Durable Object `worker_do_fetch`/`worker_do_alarm` (`workers.serve_do_fetch`/`serve_do_alarm`).
+
+JS entry (`examples/hello/worker.js`):
+
+```js
+import wasm from "./worker.wasm";
+import { serve } from "../../host/src/index.js";
+export default serve(wasm);
+```
+
+For a Durable Object:
+
+```js
+import wasm from "./worker.wasm";
+import { serve, durableObject } from "../../host/src/index.js";
+export const Counter = durableObject(wasm);
+export default serve(wasm);
+```
+
+## API overview
+
+- `Request`: `method`, `url`, `headers`, `body`, plus `path()`, `query(name)` (percent-decoded),
+  `text()`, `header(name)`, `websocket()`.
+- `Response`: `new`, `empty`, `text`, `html`, `error`; `headers` and `body` are public fields.
+- `workers.fetch(req)` / `fetch_url(url)` — awaitable global `fetch`.
+- `workers.wait_until_fetch(req)` / `wait_until_fetch_url(url)` — `ctx.waitUntil` background fetch.
+- `env.var(name)`, `env.kv(name)`, `env.r2(name)`, `env.d1(name)`, `env.queue(name)`,
+  `env.durable(name)`, `env.service(name)`.
+- KV: `get`, `get_text`, `get_with_metadata`, `put`, `put_text`, `put_with_options`, `delete`,
+  `list` (`KvListOptions`, `KvList`).
+- R2: `get`, `head`, `put`, `put_with_options`, `delete`, `list`.
+- D1: `prepare`, `bind` (typed `D1Value`), `all`, `first`, `raw`, `run`, `batch`, `exec`.
+- Queues: `send`, `send_text`, `send_with_options`, `send_batch`; consumer `QueueBatch`
+  with `messages`, `ack`, `retry`, `retry_with_delay`, `ack_all`, `retry_all`.
+- WebSockets: `req.websocket()`, `accept`, `send`, `send_bytes`, `close`.
+- Streaming responses: `env.stream(status, headers)`, `Stream.write`, `write_text`, `close`.
+- Durable Objects: `storage()` with `get`, `put`, `get_bytes`, `put_bytes`, `delete`, `list`,
+  `get_alarm`, `set_alarm`, `delete_alarm`, `delete_all`; `env.durable(name).get(id).fetch(req)`.
+
+## Known limitations
+
+- Request bodies are buffered (not streamed) before the handler runs.
+- Durable Object SQL storage (`ctx.storage.sql`), DO WebSocket hibernation (`ctx.acceptWebSocket`),
+  RPC (`WorkerEntrypoint`) and other specialized bindings (AI, Vectorize, Hyperdrive, ...) are
+  not wrapped yet.
+- Blood alpha workarounds live in `docs/blood-issues.md`.
