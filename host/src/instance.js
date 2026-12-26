@@ -1,0 +1,202 @@
+// Drives one instantiated Blood wasm32 module through JSPI.
+//
+// Host imports (env.wb_*) are plain JS functions; the ones that await are wrapped with
+// WebAssembly.Suspending so the wasm stack suspends until the promise settles. The exported
+// handler (worker_fetch, ...) is wrapped with WebAssembly.promising.
+
+import {
+  encodeRequest,
+  decodeRequest,
+  encodeResponse,
+  decodeResponse,
+  replyOk,
+  replyNone,
+  replyErr,
+} from "./codec.js";
+
+export const BINDING_KV = 1;
+export const BINDING_R2 = 2;
+export const BINDING_D1 = 3;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+// Imports whose JS implementation awaits something and therefore suspends the wasm stack.
+const SUSPENDING = new Set(["wb_fetch"]);
+
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
+const INITIAL_OUT = 512;
+
+export class WorkerInstance {
+  constructor(module, options = {}) {
+    if (!(module instanceof WebAssembly.Module)) {
+      throw new TypeError("WorkerInstance needs a WebAssembly.Module");
+    }
+    this.module = module;
+    this.fetchImpl = options.fetch ?? ((...args) => globalThis.fetch(...args));
+    this.env = {};
+    this.handles = new Map();
+    this.bindingIds = new Map();
+    this.nextHandle = 1;
+    this.pending = [];
+    this.ex = null;
+    this.state = 0n;
+  }
+
+  // --- memory helpers -------------------------------------------------------
+
+  view() {
+    return new Uint8Array(this.ex.memory.buffer);
+  }
+
+  read(ptr, len) {
+    return this.view().slice(ptr, ptr + len);
+  }
+
+  alloc(bytes) {
+    if (bytes.length === 0) return 0;
+    const ptr = this.ex.blood_alloc(bytes.length, 16) >>> 0;
+    if (!ptr) throw new Error(`blood_alloc failed (${bytes.length} bytes)`);
+    this.view().set(bytes, ptr);
+    return ptr;
+  }
+
+  free(ptr, len) {
+    if (ptr !== 0) this.ex.blood_free(ptr, len);
+  }
+
+  // Writes a reply envelope into the caller's out buffer, or stashes it for wb_drain when it
+  // does not fit. Returns the whole envelope length either way.
+  reply(outPtr, outCap, bytes) {
+    if (bytes.length <= outCap) {
+      this.view().set(bytes, outPtr);
+    } else {
+      this.pending.push(bytes);
+    }
+    return bytes.length;
+  }
+
+  // --- host imports ---------------------------------------------------------
+
+  imports() {
+    const ops = {
+      wb_drain: (outPtr, outCap) => {
+        const bytes = this.pending.pop();
+        if (!bytes) return 0;
+        const n = Math.min(outCap, bytes.length);
+        this.view().set(bytes.subarray(0, n), outPtr);
+        return n;
+      },
+      wb_fetch: async (reqPtr, reqLen, outPtr, outCap) => {
+        try {
+          const req = decodeRequest(this.read(reqPtr, reqLen));
+          const init = { method: req.method, headers: req.headers };
+          if (req.body.length > 0 && req.method !== "GET" && req.method !== "HEAD") {
+            init.body = req.body;
+          }
+          const resp = await this.fetchImpl(new Request(req.url, init));
+          const body = new Uint8Array(await resp.arrayBuffer());
+          const encoded = encodeResponse({ status: resp.status, headers: resp.headers, body });
+          return this.reply(outPtr, outCap, replyOk(encoded));
+        } catch (e) {
+          return this.reply(outPtr, outCap, replyErr(errorMessage(e)));
+        }
+      },
+      wb_var_get: (namePtr, nameLen, outPtr, outCap) => {
+        const name = decoder.decode(this.read(namePtr, nameLen));
+        const value = this.env[name];
+        if (typeof value !== "string") return this.reply(outPtr, outCap, replyNone());
+        return this.reply(outPtr, outCap, replyOk(encoder.encode(value)));
+      },
+      wb_env_get: (kind, namePtr, nameLen) => {
+        const name = decoder.decode(this.read(namePtr, nameLen));
+        return this.bindingHandle(kind, name);
+      },
+    };
+
+    const imports = { env: {} };
+    for (const imp of WebAssembly.Module.imports(this.module)) {
+      if (imp.module !== "env" || imp.kind !== "function") {
+        throw new Error(`unsupported wasm import ${imp.module}.${imp.name}`);
+      }
+      const fn = ops[imp.name];
+      if (!fn) {
+        throw new Error(`the JS host has no implementation for wasm import ${imp.name}`);
+      }
+      imports.env[imp.name] = SUSPENDING.has(imp.name) ? new WebAssembly.Suspending(fn) : fn;
+    }
+    return imports;
+  }
+
+  bindingHandle(kind, name) {
+    const key = `${kind}:${name}`;
+    const cached = this.bindingIds.get(key);
+    if (cached !== undefined) return cached;
+    if (this.env[name] == null) return 0;
+    const id = this.nextHandle++;
+    this.bindingIds.set(key, id);
+    this.handles.set(id, { kind, name });
+    return id;
+  }
+
+  // --- lifecycle ------------------------------------------------------------
+
+  start() {
+    if (this.ex) return this;
+    this.ex = new WebAssembly.Instance(this.module, this.imports()).exports;
+    if (typeof this.ex.__wasm_call_ctors === "function") this.ex.__wasm_call_ctors();
+    for (const name of ["worker_open", "worker_close", "worker_out", "worker_fetch"]) {
+      if (typeof this.ex[name] !== "function") {
+        throw new Error(`the wasm module does not export ${name}; did you add the @export lines?`);
+      }
+    }
+    this.state = BigInt(this.ex.worker_open());
+    this.callFetch = WebAssembly.promising(this.ex.worker_fetch);
+    return this;
+  }
+
+  dispose() {
+    if (!this.ex) return;
+    this.ex.worker_close(this.state);
+    this.ex = null;
+  }
+
+  // --- handlers -------------------------------------------------------------
+
+  async fetch(request, env = {}, ctx = {}) {
+    this.start();
+    this.env = env;
+    const body = new Uint8Array(await request.arrayBuffer());
+    const encoded = encodeRequest({
+      method: request.method,
+      url: request.url,
+      headers: request.headers,
+      body,
+    });
+    const inPtr = this.alloc(encoded);
+    let outCap = INITIAL_OUT;
+    let outPtr = this.alloc(new Uint8Array(outCap));
+    try {
+      let needed = Number(await this.callFetch(this.state, inPtr, encoded.length, outPtr, outCap));
+      if (needed > outCap) {
+        this.free(outPtr, outCap);
+        outCap = needed;
+        outPtr = this.alloc(new Uint8Array(outCap));
+        needed = Number(this.ex.worker_out(this.state, outPtr, outCap));
+      }
+      const reply = this.read(outPtr, needed);
+      const resp = decodeResponse(reply);
+      const hasBody = !NULL_BODY_STATUSES.has(resp.status);
+      return new Response(hasBody ? resp.body : null, { status: resp.status, headers: resp.headers });
+    } finally {
+      this.free(inPtr, encoded.length);
+      this.free(outPtr, outCap);
+    }
+  }
+}
+
+function errorMessage(e) {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
