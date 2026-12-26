@@ -1,0 +1,188 @@
+namespace workers;
+
+/// A Queue producer binding.
+pub struct Queue {
+    handle: u32
+}
+
+/// Options for sending one message. Empty content type and zero delay mean "not set".
+pub struct QueueSendOptions {
+    /// "text", "json" or "bytes" (sent as an ArrayBuffer); empty uses the binding's default.
+    pub content_type: str
+    pub delay_seconds: u64
+}
+
+pub fn QueueSendOptions.new() -> QueueSendOptions {
+    QueueSendOptions { content_type: "", delay_seconds: 0 }
+}
+
+/// One message of a batch send.
+pub struct QueueSendItem {
+    pub body: Vec<u8>
+    pub content_type: str
+    pub delay_seconds: u64
+}
+
+pub fn QueueSendItem.new(body: [u8]) -> QueueSendItem {
+    let copy = Vec.with_capacity<u8>(body.len())
+    for b in body { copy.push(b) }
+    QueueSendItem { body: copy, content_type: "", delay_seconds: 0 }
+}
+
+/// One message delivered to a queue consumer.
+pub struct QueueMessage {
+    pub id: str
+    /// When the message was sent, in unix milliseconds.
+    pub timestamp: u64
+    /// How many times delivery has been attempted, including this one.
+    pub attempts: u32
+    pub body: Vec<u8>
+    handle: u32
+}
+
+pub fn QueueMessage.text(m: QueueMessage) -> Option<str> {
+    let .Ok(text) = try std.text.from_utf8(m.body.clone()) else { return .None }
+    .Some(text)
+}
+
+/// Marks the message as processed.
+pub fn QueueMessage.ack(m: QueueMessage) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.queue_ack(m.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Makes the message visible for retry immediately.
+pub fn QueueMessage.retry(m: QueueMessage) -> () needs { Host } fails { Error } {
+    m.retry_with_delay(0)?
+}
+
+/// Makes the message visible for retry after `delay_seconds`.
+pub fn QueueMessage.retry_with_delay(m: QueueMessage, delay_seconds: u64) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.queue_retry(m.handle, delay_seconds, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// One delivery batch from a queue consumer.
+pub struct QueueBatch {
+    pub queue: str
+    pub messages: Vec<QueueMessage>
+}
+
+/// Acknowledges every message in the batch.
+pub fn QueueBatch.ack_all(b: QueueBatch) -> () needs { Host } fails { Error } {
+    for m in b.messages { m.ack()? }
+}
+
+/// Retries every message in the batch immediately.
+pub fn QueueBatch.retry_all(b: QueueBatch) -> () needs { Host } fails { Error } {
+    for m in b.messages { m.retry()? }
+}
+
+/// Resolves the Queue producer binding named `name`.
+pub fn Env.queue(e: Env, name: str) -> Queue needs { Host } fails { Error } {
+    let handle = e.binding(BINDING_QUEUE, name)
+    if handle == 0 {
+        fail Error.BindingMissing { name: name.clone() }
+    }
+    Queue { handle: handle }
+}
+
+fn send_one(q: Queue, body: [u8], opts: QueueSendOptions) -> () needs { Host } fails { Error } {
+    let ow = Writer.new()
+    ow.put_str(opts.content_type)
+    ow.put_u64(opts.delay_seconds)
+    let opt_bytes = ow.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.queue_send(q.handle, body, opt_bytes, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Sends `body` as an ArrayBuffer.
+pub fn Queue.send(q: Queue, body: [u8]) -> () needs { Host } fails { Error } {
+    send_one(q, body, QueueSendOptions.new())?
+}
+
+/// Sends a UTF-8 text message.
+pub fn Queue.send_text(q: Queue, body: str) -> () needs { Host } fails { Error } {
+    let opts = QueueSendOptions.new()
+    opts.content_type = "text"
+    send_one(q, std.bytes.of_str(body), opts)?
+}
+
+/// Sends `body` with explicit options.
+pub fn Queue.send_with_options(q: Queue, body: [u8], opts: QueueSendOptions) -> () needs { Host } fails { Error } {
+    send_one(q, body, opts)?
+}
+
+/// Sends several messages in one call.
+pub fn Queue.send_batch(q: Queue, items: [QueueSendItem]) -> () needs { Host } fails { Error } {
+    let iw = Writer.new()
+    iw.put_u32(items.len().to_u32())
+    for item in items {
+        iw.put_bytes(item.body)
+        iw.put_str(item.content_type)
+        iw.put_u64(item.delay_seconds)
+    }
+    let encoded = iw.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.queue_send_batch(q.handle, encoded, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+fn decode_batch(data: [u8]) -> QueueBatch fails { Error } {
+    let r = Reader.new(data)
+    let queue = r.get_str()?
+    let count = r.get_u32()?
+    let messages = Vec.with_capacity<QueueMessage>(count.to_u64())
+    for _ in 0..count.to_u64() {
+        let id = r.get_str()?
+        let timestamp = r.get_u64()?
+        let attempts = r.get_u32()?
+        let body = r.get_bytes()?
+        let handle = r.get_u32()?
+        messages.push(QueueMessage {
+            id: id
+            timestamp: timestamp
+            attempts: attempts
+            body: body
+            handle: handle
+        })
+    }
+    QueueBatch { queue: queue, messages: messages }
+}
+
+/// Runs `handler` for one queue batch. Use from an `@export("worker_queue")` entry:
+///   workers.serve_queue(state, call, input, mut out) { batch, env => consume(batch, env) }
+@inline
+pub fn serve_queue(
+    state: u64,
+    call: u32,
+    input: [u8],
+    mut out: [u8],
+    handler: (QueueBatch, Env) -> Result<(), Error>,
+) -> u32 needs { Host } {
+    let resp = match try decode_batch(input) {
+        .Ok(batch) => match handler(batch, Env.new(call)) {
+            .Ok(_) => Response.empty(200)
+            .Err(e) => Response.error(500, e.message())
+        }
+        .Err(e) => Response.error(400, "bad queue input: ${e.message()}")
+    }
+    let w = Writer.new()
+    resp.encode(mut w)
+    store_reply(state, move w.finish(), mut out)
+}

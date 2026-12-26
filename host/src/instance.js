@@ -19,7 +19,9 @@ import {
 export const BINDING_KV = 1;
 export const BINDING_R2 = 2;
 export const BINDING_D1 = 3;
+export const BINDING_QUEUE = 4;
 const HANDLE_D1_STMT = 10;
+const HANDLE_QUEUE_MSG = 11;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -45,6 +47,10 @@ const SUSPENDING = new Set([
   "wb_d1_raw",
   "wb_d1_batch",
   "wb_d1_exec",
+  "wb_queue_send",
+  "wb_queue_send_batch",
+  "wb_queue_ack",
+  "wb_queue_retry",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -347,6 +353,49 @@ export class WorkerInstance {
           return replyOk(w.finish());
         });
       },
+      wb_queue_send: async (handle, bodyPtr, bodyLen, optsPtr, optsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const queue = this.binding(handle, BINDING_QUEUE);
+          const body = this.read(bodyPtr, bodyLen);
+          const r = new Reader(this.read(optsPtr, optsLen));
+          const contentType = r.str();
+          const delaySeconds = Number(r.u64());
+          await queue.send(...queueMessageArgs(body, contentType, delaySeconds));
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_queue_send_batch: async (handle, itemsPtr, itemsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const queue = this.binding(handle, BINDING_QUEUE);
+          const r = new Reader(this.read(itemsPtr, itemsLen));
+          const count = r.u32();
+          const items = [];
+          for (let i = 0; i < count; i++) {
+            const body = r.blob();
+            const contentType = r.str();
+            const delaySeconds = Number(r.u64());
+            const [value, opts] = queueMessageArgs(body, contentType, delaySeconds);
+            items.push({ body: value, ...opts });
+          }
+          await queue.sendBatch(items);
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_queue_ack: (msgHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          this.queueMessage(msgHandle).ack();
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_queue_retry: (msgHandle, delay, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const delaySeconds = Number(delay);
+          const msg = this.queueMessage(msgHandle);
+          if (delaySeconds > 0) msg.retry({ delaySeconds });
+          else msg.retry();
+          return replyOk(new Uint8Array(0));
+        });
+      },
     };
 
     const imports = { env: {} };
@@ -392,6 +441,12 @@ export class WorkerInstance {
     } catch (e) {
       return this.reply(outPtr, outCap, replyErr(errorMessage(e)));
     }
+  }
+
+  queueMessage(handle) {
+    const h = this.lookupHandle(handle);
+    if (h.kind !== HANDLE_QUEUE_MSG) throw new Error("not a queue message handle");
+    return h.msg;
   }
 
   statement(handle) {
@@ -442,19 +497,21 @@ export class WorkerInstance {
     this.ex = null;
   }
 
-  // Runs one exported handler: copies `input` into wasm memory, awaits the promising export,
-  // drains the reply with worker_out when it did not fit, and decodes the Response frame.
-  async invoke(name, input, env) {
+  // Runs one exported handler: calls `makeInput(call)` to encode the input (handles it allocates
+  // belong to this call), copies it into wasm memory, awaits the promising export, drains the
+  // reply with worker_out when it did not fit, and decodes the Response frame.
+  async invoke(name, env, makeInput) {
     this.start();
     const fn = this.handlers[name];
     if (!fn) throw new Error(`the wasm module does not export ${name}`);
     this.env = env;
-    const inPtr = this.alloc(input);
-    let outCap = INITIAL_OUT;
-    let outPtr = this.alloc(new Uint8Array(outCap));
     const call = this.nextCall;
     this.nextCall = (this.nextCall + 1) & 0xffff;
     if (this.nextCall === 0) this.nextCall = 1;
+    const input = makeInput(call);
+    const inPtr = this.alloc(input);
+    let outCap = INITIAL_OUT;
+    let outPtr = this.alloc(new Uint8Array(outCap));
     try {
       let needed = Number(await fn(this.state, call, inPtr, input.length, outPtr, outCap));
       if (needed > outCap) {
@@ -481,7 +538,7 @@ export class WorkerInstance {
       headers: request.headers,
       body,
     });
-    const resp = await this.invoke("worker_fetch", input, env);
+    const resp = await this.invoke("worker_fetch", env, () => input);
     const hasBody = !NULL_BODY_STATUSES.has(resp.status);
     return new Response(hasBody ? resp.body : null, { status: resp.status, headers: resp.headers });
   }
@@ -490,7 +547,29 @@ export class WorkerInstance {
     const w = new Writer();
     w.str(controller.cron ?? "");
     w.u64(controller.scheduledTime ?? 0);
-    const resp = await this.invoke("worker_scheduled", w.finish(), env);
+    const input = w.finish();
+    const resp = await this.invoke("worker_scheduled", env, () => input);
+    if (resp.status >= 400) throw new Error(decoder.decode(resp.body));
+  }
+
+  async queue(batch, env = {}, ctx = {}) {
+    const resp = await this.invoke("worker_queue", env, (call) => {
+      const w = new Writer();
+      w.str(batch.queue ?? "");
+      const messages = batch.messages ?? [];
+      w.u32(messages.length);
+      for (const msg of messages) {
+        const handle = this.allocHandle(call, { kind: HANDLE_QUEUE_MSG, msg });
+        const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : Number(msg.timestamp ?? 0);
+        const body = typeof msg.body === "string" ? encoder.encode(msg.body) : toBytes(msg.body);
+        w.str(msg.id ?? "");
+        w.u64(ts);
+        w.u32(msg.attempts ?? 1);
+        w.blob(body);
+        w.u32(handle);
+      }
+      return w.finish();
+    });
     if (resp.status >= 400) throw new Error(decoder.decode(resp.body));
   }
 }
@@ -570,4 +649,23 @@ function decodeD1Params(bytes) {
     else throw new Error(`unknown D1 parameter tag ${tag}`);
   }
   return values;
+}
+
+// Turns an encoded queue message body into Queue.send/sendBatch arguments.
+function queueMessageArgs(body, contentType, delaySeconds) {
+  let value;
+  let type;
+  if (contentType === "text") {
+    value = decoder.decode(body);
+    type = "text";
+  } else if (contentType === "json") {
+    value = JSON.parse(decoder.decode(body));
+    type = "json";
+  } else {
+    value = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
+    type = "bytes";
+  }
+  const opts = { contentType: type };
+  if (delaySeconds > 0) opts.delaySeconds = delaySeconds;
+  return [value, opts];
 }

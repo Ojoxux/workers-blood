@@ -35,6 +35,10 @@ pub extern service Host {
     fn d1_raw(stmt: u32, mut out: [u8]) -> u32 = "wb_d1_raw"
     fn d1_batch(handle: u32, stmts: [u8], mut out: [u8]) -> u32 = "wb_d1_batch"
     fn d1_exec(handle: u32, sql: [u8], mut out: [u8]) -> u32 = "wb_d1_exec"
+    fn queue_send(handle: u32, body: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_queue_send"
+    fn queue_send_batch(handle: u32, items: [u8], mut out: [u8]) -> u32 = "wb_queue_send_batch"
+    fn queue_ack(msg: u32, mut out: [u8]) -> u32 = "wb_queue_ack"
+    fn queue_retry(msg: u32, delay: u64, mut out: [u8]) -> u32 = "wb_queue_retry"
 }
 
 /// A parsed host reply envelope.

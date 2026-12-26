@@ -13,6 +13,9 @@ export function serve(module, options = {}) {
   if (instance.hasHandler("worker_scheduled")) {
     worker.scheduled = (controller, env, ctx) => instance.scheduled(controller, env, ctx);
   }
+  if (instance.hasHandler("worker_queue")) {
+    worker.queue = (batch, env, ctx) => instance.queue(batch, env, ctx);
+  }
   return worker;
 }
 
