@@ -71,6 +71,53 @@ fn handle_r2(req: workers.Request, env: workers.Env) -> workers.Response needs {
     resp
 }
 
+fn handle_d1(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let db = env.d1("DB")?
+    let path = req.path()
+    if path == "/d1/exec" {
+        let res = db.exec(req.text() ?? "")?
+        return workers.Response.text(200, "${res.count}:${res.duration}")
+    }
+    if path == "/d1/batch" {
+        let a = db.prepare("INSERT A")?
+        let b = db.prepare("INSERT B")?
+        let stmts: Vec<workers.D1Statement> = []
+        stmts.push(a)
+        stmts.push(b)
+        let results = db.batch(stmts)?
+        let out = ""
+        for res in results { out.push("${res.success}:${res.results_json}\n") }
+        return workers.Response.text(200, out)
+    }
+    let sql = req.query("sql") ?? ""
+    if sql == "" { return workers.Response.text(400, "missing sql") }
+    if path == "/d1/query" {
+        let stmt = db.prepare(sql)?
+        let name = req.query("name") ?? ""
+        let params: Vec<workers.D1Value> = []
+        params.push(workers.D1Value.text(name))
+        params.push(workers.D1Value.int(42))
+        let bound = stmt.bind(params)?
+        let res = bound.all()?
+        return workers.Response.text(200, res.results_json)
+    }
+    if path == "/d1/first" {
+        let stmt = db.prepare(sql)?
+        let .Some(row) = stmt.first()? else { return workers.Response.text(404, "no rows") }
+        return workers.Response.text(200, row)
+    }
+    if path == "/d1/raw" {
+        let stmt = db.prepare(sql)?
+        return workers.Response.text(200, stmt.raw()?)
+    }
+    if path == "/d1/run" {
+        let stmt = db.prepare(sql)?
+        let res = stmt.run()?
+        return workers.Response.text(200, res.meta_json)
+    }
+    workers.Response.text(404, "unknown d1 route")
+}
+
 fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
     let path = req.path()
     if path == "/kv" || path == "/kv/list" || path == "/kv/meta" {
@@ -78,6 +125,9 @@ fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { wo
     }
     if path.starts_with("/r2") {
         return handle_r2(req, env)?
+    }
+    if path.starts_with("/d1") {
+        return handle_d1(req, env)?
     }
     if path == "/echo" {
         let body = req.text() ?? ""

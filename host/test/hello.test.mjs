@@ -140,3 +140,41 @@ test("R2 list returns objects with metadata", async () => {
   const text = await r.text();
   assert.match(text, /^a\/1\t1\t\{"contentType":"text\/plain"\}\n$/);
 });
+
+import { FakeD1 } from "./fake-d1.mjs";
+
+test("D1 prepare, bind and all pass SQL and typed params", async () => {
+  const inst = makeInstance();
+  const db = new FakeD1();
+  const r = await inst.fetch(
+    new Request("https://example.com/d1/query?sql=SELECT%20*%20FROM%20users&name=ada"),
+    { DB: db },
+  );
+  assert.equal(r.status, 200);
+  const rows = JSON.parse(await r.text());
+  assert.equal(rows[0].sql, "SELECT * FROM users");
+  assert.deepEqual(rows[0].params, ["ada", 42]);
+});
+
+test("D1 first returns the row or 404", async () => {
+  const inst = makeInstance();
+  const env = { DB: new FakeD1() };
+  let r = await inst.fetch(new Request("https://example.com/d1/first?sql=SELECT%201"), env);
+  assert.equal(r.status, 200);
+  assert.deepEqual(JSON.parse(await r.text()), { sql: "SELECT 1", params: [] });
+  r = await inst.fetch(new Request("https://example.com/d1/first?sql=empty"), env);
+  assert.equal(r.status, 404);
+});
+
+test("D1 raw, run, batch and exec work", async () => {
+  const inst = makeInstance();
+  const env = { DB: new FakeD1() };
+  let r = await inst.fetch(new Request("https://example.com/d1/raw?sql=SELECT"), env);
+  assert.deepEqual(JSON.parse(await r.text()), [[1, "a"], [2, "b"]]);
+  r = await inst.fetch(new Request("https://example.com/d1/run?sql=UPDATE"), env);
+  assert.equal(JSON.parse(await r.text()).changes, 1);
+  r = await inst.fetch(new Request("https://example.com/d1/batch"), env);
+  assert.equal(await r.text(), "true:[]\ntrue:[]\n");
+  r = await inst.fetch(new Request("https://example.com/d1/exec", { method: "POST", body: "CREATE TABLE t(x)" }), env);
+  assert.equal(await r.text(), "3:1.25");
+});
