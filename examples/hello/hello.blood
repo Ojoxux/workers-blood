@@ -1,13 +1,55 @@
 namespace hello;
 
+fn handle_kv(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let kv = env.kv("CACHE")?
+    let path = req.path()
+    if path == "/kv/list" {
+        let prefix = req.query("prefix") ?? ""
+        let opts = workers.KvListOptions.new()
+        opts.prefix = prefix
+        let page = kv.list(opts)?
+        let out = ""
+        for k in page.keys {
+            out.push("${k.name}\t${k.expiration}\t${k.metadata}\n")
+        }
+        return workers.Response.text(200, out)
+    }
+    let key = req.query("key") ?? ""
+    if key == "" { return workers.Response.text(400, "missing key") }
+    if req.method == "POST" || req.method == "PUT" {
+        kv.put(key, req.body)?
+        return workers.Response.text(201, "stored")
+    }
+    if req.method == "DELETE" {
+        kv.delete(key)?
+        return workers.Response.empty(204)
+    }
+    if path == "/kv/meta" {
+        let .Some(entry) = kv.get_with_metadata(key)? else { return workers.Response.text(404, "not found") }
+        let text = std.text.from_utf8(entry.value) ?? ""
+        return workers.Response.text(200, "$text|${entry.metadata}")
+    }
+    let .Some(value) = kv.get_text(key)? else { return workers.Response.text(404, "not found") }
+    workers.Response.text(200, value)
+}
+
 fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
-    if req.url.ends_with("/echo") {
+    let path = req.path()
+    if path == "/kv" || path == "/kv/list" || path == "/kv/meta" {
+        return handle_kv(req, env)?
+    }
+    if path == "/echo" {
         let body = req.text() ?? ""
         return workers.Response.text(200, "echo: $body")
     }
-    if req.url.ends_with("/fetch") {
+    if path == "/fetch" {
         let resp = workers.fetch_url("https://example.com/")?
         return workers.Response.text(200, "fetched ${resp.body.len()} bytes")
+    }
+    if path == "/var" {
+        let name = req.query("name") ?? ""
+        let .Some(value) = env.var(name)? else { return workers.Response.text(404, "unset") }
+        return workers.Response.text(200, value)
     }
     workers.Response.text(200, "hello from Blood on Workers")
 }

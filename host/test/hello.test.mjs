@@ -60,3 +60,53 @@ test("concurrent requests do not clobber each other", async () => {
   const texts = [await a.text(), await b.text()].sort();
   assert.deepEqual(texts, ["fetched 10 bytes", "fetched 20 bytes"]);
 });
+
+import { FakeKV } from "./fake-kv.mjs";
+
+test("KV put, get, delete round-trip", async () => {
+  const inst = makeInstance();
+  const env = { CACHE: new FakeKV() };
+  let r = await inst.fetch(new Request("https://example.com/kv?key=greeting", { method: "PUT", body: "hi kv" }), env);
+  assert.equal(r.status, 201);
+  r = await inst.fetch(new Request("https://example.com/kv?key=greeting"), env);
+  assert.equal(r.status, 200);
+  assert.equal(await r.text(), "hi kv");
+  r = await inst.fetch(new Request("https://example.com/kv?key=greeting", { method: "DELETE" }), env);
+  assert.equal(r.status, 204);
+  r = await inst.fetch(new Request("https://example.com/kv?key=greeting"), env);
+  assert.equal(r.status, 404);
+});
+
+test("KV list returns keys with prefix", async () => {
+  const inst = makeInstance();
+  const env = { CACHE: new FakeKV() };
+  for (const key of ["a:1", "a:2", "b:1"]) {
+    await inst.fetch(new Request(`https://example.com/kv?key=${key}`, { method: "PUT", body: key }), env);
+  }
+  const r = await inst.fetch(new Request("https://example.com/kv/list?prefix=a:"), env);
+  assert.equal(await r.text(), "a:1\t0\t\na:2\t0\t\n");
+});
+
+test("KV get_with_metadata returns value and metadata", async () => {
+  const inst = makeInstance();
+  const kv = new FakeKV();
+  const env = { CACHE: kv };
+  await kv.put("m", "value", { metadata: { n: 1 } });
+  const r = await inst.fetch(new Request("https://example.com/kv/meta?key=m"), env);
+  assert.equal(await r.text(), "value|{\"n\":1}");
+});
+
+test("missing KV binding fails the handler with 500", async () => {
+  const inst = makeInstance();
+  const r = await inst.fetch(new Request("https://example.com/kv?key=x"), {});
+  assert.equal(r.status, 500);
+  assert.match(await r.text(), /CACHE/);
+});
+
+test("vars are read from env", async () => {
+  const inst = makeInstance();
+  let r = await inst.fetch(new Request("https://example.com/var?name=GREETING"), { GREETING: "bonjour" });
+  assert.equal(await r.text(), "bonjour");
+  r = await inst.fetch(new Request("https://example.com/var?name=MISSING"), {});
+  assert.equal(r.status, 404);
+});
