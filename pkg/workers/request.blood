@@ -1,0 +1,41 @@
+namespace workers;
+
+/// An incoming HTTP request, copied from the JS `Request` into Blood-owned values.
+pub struct Request {
+    pub method: str
+    pub url: str
+    pub headers: Headers
+    pub body: Vec<u8>
+}
+
+pub fn Request.new(method: str, url: str) -> Request {
+    Request { method: method.clone(), url: url.clone(), headers: Headers.new(), body: Vec.new() }
+}
+
+pub fn Request.header(r: Request, name: str) -> Option<str> {
+    r.headers.get(name)
+}
+
+/// The body decoded as UTF-8, or `None` when it is not valid UTF-8.
+pub fn Request.text(r: Request) -> Option<str> {
+    std.text.from_utf8(r.body.clone()) catch {
+        _ => return .None
+    }
+    return .Some(std.text.from_utf8(r.body.clone()) ?? "")
+}
+
+pub fn Request.encode(r: Request, mut w: Writer) {
+    w.put_str(r.method)
+    w.put_str(r.url)
+    r.headers.encode(mut w)
+    w.put_bytes(r.body)
+}
+
+pub fn Request.decode(data: [u8]) -> Request fails { Error } {
+    let r = Reader.new(data)
+    let method = r.get_str()?
+    let url = r.get_str()?
+    let headers = Headers.decode(mut r)?
+    let body = r.get_bytes()?
+    Request { method: method, url: url, headers: headers, body: body }
+}

@@ -1,0 +1,20 @@
+namespace workers;
+
+test "request round-trips through the wire format" {
+    let req = Request.new("POST", "https://example.com/submit?x=1")
+    req.headers.add("Content-Type", "application/json")
+    req.body = std.bytes.of_str("{\"a\":1}")
+    let w = Writer.new()
+    req.encode(mut w)
+    let back = Request.decode(w.finish())?
+    assert back.method == "POST"
+    assert back.url == "https://example.com/submit?x=1"
+    assert (back.header("content-type") ?? "") == "application/json"
+    assert (back.text() ?? "") == "{\"a\":1}"
+}
+
+test "request text is none for invalid utf-8" {
+    let req = Request.new("POST", "https://example.com/")
+    req.body = [0xff, 0xfe]
+    assert req.text().is_none()
+}
