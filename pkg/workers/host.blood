@@ -1,0 +1,85 @@
+namespace workers;
+
+/// Reply envelope tags shared with the JS host.
+pub const REPLY_OK: u8 = 0
+pub const REPLY_ERR: u8 = 1
+pub const REPLY_NONE: u8 = 2
+
+/// Initial size of the output buffer a host call passes down. Larger replies are stashed by the
+/// host and drained with `wb_drain`.
+pub const HOST_OUT_INITIAL: u64 = 512
+
+/// Low-level imports provided by the JS host. Every operation takes a trailing `mut out` buffer
+/// and returns the length of its reply envelope: when that exceeds `out.len()`, the host keeps
+/// the envelope and the caller drains it with `drain`.
+pub extern service Host {
+    fn drain(mut out: [u8]) -> u32 = "wb_drain"
+    fn fetch(req: [u8], mut out: [u8]) -> u32 = "wb_fetch"
+    fn var_get(name: [u8], mut out: [u8]) -> u32 = "wb_var_get"
+    fn env_get(kind: u32, name: [u8]) -> u32 = "wb_env_get"
+}
+
+/// A parsed host reply envelope.
+pub enum Reply {
+    Ok { payload: Vec<u8> }
+    None
+}
+
+/// Completes a host call: truncates `out` when the reply fit, or drains the stashed envelope
+/// into a buffer of `needed` bytes.
+fn host_finish(mut out: Vec<u8>, needed: u32) needs { Host } {
+    let n = needed.to_u64()
+    if n <= out.len() {
+        out.resize_u8(n, 0)
+        return
+    }
+    out.clear()
+    out.resize_u8(n, 0)
+    let written = Host.drain(mut out.slice_mut(0, n))
+    out.resize_u8(written.to_u64(), 0)
+}
+
+/// Decodes a host reply envelope into a payload or a `workers.Error`.
+pub fn parse_reply(envelope: [u8]) -> Result<Reply, Error> {
+    if envelope.len() == 0 {
+        return .Err(Error.BadWire { message: "empty host reply" })
+    }
+    let tag = envelope[0]
+    if tag == REPLY_OK {
+        let payload = Vec.with_capacity<u8>(envelope.len() - 1)
+        for i in 1..envelope.len() { payload.push(envelope[i]) }
+        return .Ok(Reply.Ok { payload: payload })
+    }
+    if tag == REPLY_NONE {
+        return .Ok(Reply.None)
+    }
+    if tag == REPLY_ERR {
+        let r = Reader.new(envelope[1..])
+        let message = r.get_str() catch { _ => "malformed host error" }
+        return .Err(Error.Js { message: message })
+    }
+    .Err(Error.BadWire { message: "unknown reply tag $tag" })
+}
+
+/// Calls `wb_fetch` with an encoded request and returns the raw reply envelope.
+pub fn host_fetch(req: [u8]) -> Vec<u8> needs { Host } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.fetch(req, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    out
+}
+
+/// Calls `wb_var_get` and returns the raw reply envelope.
+pub fn host_var_get(name: str) -> Vec<u8> needs { Host } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.var_get(std.bytes.of_str(name), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    out
+}
+
+/// Calls `wb_env_get` for a binding of `kind` and returns its handle, or 0 when missing.
+pub fn host_env_get(kind: u32, name: str) -> u32 needs { Host } {
+    Host.env_get(kind, std.bytes.of_str(name))
+}
