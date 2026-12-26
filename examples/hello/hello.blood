@@ -33,10 +33,51 @@ fn handle_kv(req: workers.Request, env: workers.Env) -> workers.Response needs {
     workers.Response.text(200, value)
 }
 
+fn handle_r2(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let bucket = env.r2("BUCKET")?
+    let path = req.path()
+    if path == "/r2/list" {
+        let opts = workers.R2ListOptions.new()
+        opts.prefix = req.query("prefix") ?? ""
+        opts.include_metadata = true
+        let page = bucket.list(opts)?
+        let out = ""
+        for o in page.objects {
+            out.push("${o.key}\t${o.size}\t${o.http_metadata}\n")
+        }
+        return workers.Response.text(200, out)
+    }
+    let key = req.query("key") ?? ""
+    if key == "" { return workers.Response.text(400, "missing key") }
+    if req.method == "POST" || req.method == "PUT" {
+        let opts = workers.R2PutOptions.new()
+        opts.content_type = req.header("content-type") ?? ""
+        let stored = bucket.put_with_options(key, req.body, opts)?
+        return workers.Response.text(201, stored.etag)
+    }
+    if req.method == "DELETE" {
+        bucket.delete(key)?
+        return workers.Response.empty(204)
+    }
+    if path == "/r2/head" {
+        let .Some(o) = bucket.head(key)? else { return workers.Response.text(404, "not found") }
+        return workers.Response.text(200, "${o.size}:${o.etag}")
+    }
+    let .Some(entry) = bucket.get(key)? else { return workers.Response.text(404, "not found") }
+    let resp = workers.Response.new(200)
+    resp.body = entry.body
+    let ct = entry.object.http_metadata
+    if ct.contains("text/") { resp.headers.set("content-type", "text/plain") }
+    resp
+}
+
 fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
     let path = req.path()
     if path == "/kv" || path == "/kv/list" || path == "/kv/meta" {
         return handle_kv(req, env)?
+    }
+    if path.starts_with("/r2") {
+        return handle_r2(req, env)?
     }
     if path == "/echo" {
         let body = req.text() ?? ""

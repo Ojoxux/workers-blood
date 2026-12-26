@@ -110,3 +110,33 @@ test("vars are read from env", async () => {
   r = await inst.fetch(new Request("https://example.com/var?name=MISSING"), {});
   assert.equal(r.status, 404);
 });
+
+import { FakeR2 } from "./fake-r2.mjs";
+
+test("R2 put, get, head, delete round-trip", async () => {
+  const inst = makeInstance();
+  const env = { BUCKET: new FakeR2() };
+  let r = await inst.fetch(new Request("https://example.com/r2?key=doc.txt", { method: "PUT", body: "r2 body", headers: { "content-type": "text/plain" } }), env);
+  assert.equal(r.status, 201);
+  const etag = await r.text();
+  assert.match(etag, /etag/);
+  r = await inst.fetch(new Request("https://example.com/r2?key=doc.txt"), env);
+  assert.equal(r.status, 200);
+  assert.equal(await r.text(), "r2 body");
+  r = await inst.fetch(new Request("https://example.com/r2/head?key=doc.txt"), env);
+  assert.equal(await r.text(), `7:${etag}`);
+  r = await inst.fetch(new Request("https://example.com/r2?key=doc.txt", { method: "DELETE" }), env);
+  assert.equal(r.status, 204);
+  r = await inst.fetch(new Request("https://example.com/r2?key=doc.txt"), env);
+  assert.equal(r.status, 404);
+});
+
+test("R2 list returns objects with metadata", async () => {
+  const inst = makeInstance();
+  const env = { BUCKET: new FakeR2() };
+  await inst.fetch(new Request("https://example.com/r2?key=a/1", { method: "PUT", body: "x", headers: { "content-type": "text/plain" } }), env);
+  await inst.fetch(new Request("https://example.com/r2?key=b/1", { method: "PUT", body: "yy" }), env);
+  const r = await inst.fetch(new Request("https://example.com/r2/list?prefix=a/"), env);
+  const text = await r.text();
+  assert.match(text, /^a\/1\t1\t\{"contentType":"text\/plain"\}\n$/);
+});
