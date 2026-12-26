@@ -47,6 +47,19 @@ export function durableObject(module, options = {}) {
     alarm() {
       return this.instance.alarm(this.env, this.ctx);
     }
+
+    // Durable Object WebSocket hibernation callbacks (ctx.acceptWebSocket).
+    webSocketMessage(ws, message) {
+      return this.instance.dispatchWsMessage(this.instance.doWsHandle(ws), message);
+    }
+
+    webSocketClose(ws, code, reason, wasClean) {
+      return this.instance.dispatchWsClose(this.instance.doWsHandle(ws), { code, reason, wasClean });
+    }
+
+    webSocketError(ws, error) {
+      console.error("websocket error:", error?.message ?? error);
+    }
   };
 }
 

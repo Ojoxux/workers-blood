@@ -63,6 +63,8 @@ pub extern service Host {
     fn do_fetch(stub: u32, req: [u8], mut out: [u8]) -> u32 = "wb_do_fetch"
     fn service_fetch(svc: u32, req: [u8], mut out: [u8]) -> u32 = "wb_service_fetch"
     fn storage_sql(state: u32, sql: [u8], params: [u8], mut out: [u8]) -> u32 = "wb_storage_sql"
+    fn do_accept_ws(state: u32, ws: u32, mut out: [u8]) -> u32 = "wb_do_accept_ws"
+    fn do_get_websockets(state: u32, mut out: [u8]) -> u32 = "wb_do_get_websockets"
 }
 
 /// A parsed host reply envelope.

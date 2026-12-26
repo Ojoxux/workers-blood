@@ -63,3 +63,49 @@ test("a Worker can call a Durable Object through its namespace binding", async (
   r = await worker.fetch(new Request("https://example.com/do?name=b"), env, {});
   assert.equal(await r.text(), "0");
 });
+
+import { FakeWebSocketPair } from "./fake-websocket.mjs";
+
+test("Durable Object WebSocket hibernation echoes messages", async () => {
+  const Counter = durableObject(module, {
+    WebSocketPair: FakeWebSocketPair,
+    upgradeResponse: (webSocket) => ({ status: 101, webSocket, headers: new Headers() }),
+  });
+  const state = new FakeDOState();
+  const room = new Counter(state, {});
+  const resp = await room.fetch(
+    new Request("https://do/ws", { headers: { Upgrade: "websocket" } }),
+  );
+  assert.equal(resp.status, 101);
+  const client = resp.webSocket;
+  const server = client.peer;
+  // The runtime accepted the socket through ctx.acceptWebSocket (not server.accept()).
+  assert.equal(server.accepted, false);
+  assert.deepEqual(state.sockets, [server]);
+  await room.webSocketMessage(server, "ping");
+  assert.deepEqual(client.received, ["echo: ping"]);
+  await room.webSocketClose(server, 1000, "bye", true);
+});
+
+test("a Worker forwards a WebSocket upgrade to a Durable Object", async () => {
+  const Counter = durableObject(module, {
+    WebSocketPair: FakeWebSocketPair,
+    upgradeResponse: (webSocket) => ({ status: 101, webSocket, headers: new Headers() }),
+  });
+  const state = new FakeDOState();
+  const room = new Counter(state, {});
+  const namespace = { idFromName: (n) => n, get: () => room };
+  const worker = serve(module, {
+    WebSocketPair: FakeWebSocketPair,
+    upgradeResponse: (webSocket) => ({ status: 101, webSocket, headers: new Headers() }),
+  });
+  const resp = await worker.fetch(
+    new Request("https://example.com/do/ws?name=a", { headers: { Upgrade: "websocket" } }),
+    { COUNTER: namespace },
+    {},
+  );
+  assert.equal(resp.status, 101);
+  const client = resp.webSocket;
+  await room.webSocketMessage(client.peer, "hi");
+  assert.deepEqual(client.received, ["echo: hi"]);
+});

@@ -3,6 +3,7 @@ export class FakeDOState {
   constructor() {
     this.map = new Map();
     this.alarm = null;
+    this.sockets = [];
     this.storage = {
       get: async (key) => {
         const v = this.map.get(String(key));
@@ -34,5 +35,13 @@ export class FakeDOState {
         this.alarm = null;
       },
     };
+  }
+
+  acceptWebSocket(socket) {
+    this.sockets.push(socket);
+  }
+
+  getWebSockets() {
+    return this.sockets;
   }
 }

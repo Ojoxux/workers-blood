@@ -74,6 +74,8 @@ const SUSPENDING = new Set([
   "wb_service_fetch",
   "wb_storage_sql",
   "wb_stream_read",
+  "wb_do_accept_ws",
+  "wb_do_get_websockets",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -102,6 +104,7 @@ export class WorkerInstance {
     this.headResolvers = new Map();
     this.streamResponses = new Map();
     this.streamRequestBody = options.streamRequestBody ?? false;
+    this.doSocketHandles = new Map();
     this.ex = null;
     this.state = 0n;
   }
@@ -697,8 +700,45 @@ export class WorkerInstance {
           const init = { method: req.method, headers: req.headers };
           if (req.body.length > 0 && req.method !== "GET" && req.method !== "HEAD") init.body = req.body;
           const resp = await stub.fetch(new Request(req.url, init));
+          if (resp.status === 101 && resp.webSocket) {
+            // Forward the upgraded socket: the Worker's fetch() returns it to the client.
+            const handle = this.allocPersistent({ kind: HANDLE_WS, server: resp.webSocket, client: null, accepted: true });
+            return replyOk(encodeResponse({ status: 101, headers: resp.headers, body: new Uint8Array(0), websocket: handle }));
+          }
           const body = new Uint8Array(await resp.arrayBuffer());
           return replyOk(encodeResponse({ status: resp.status, headers: resp.headers, body }));
+        });
+      },
+      wb_do_accept_ws: async (stateHandle, wsHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const h = this.websocket(wsHandle);
+          const st = this.lookupHandle(stateHandle);
+          if (st.kind !== HANDLE_DO_STATE) throw new Error("not a Durable Object state handle");
+          if (typeof st.state.acceptWebSocket !== "function") {
+            throw new Error("this Durable Object runtime does not support acceptWebSocket");
+          }
+          st.state.acceptWebSocket(h.server);
+          h.accepted = true;
+          this.doSocketHandles.set(h.server, wsHandle);
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_do_get_websockets: async (stateHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const st = this.lookupHandle(stateHandle);
+          if (st.kind !== HANDLE_DO_STATE) throw new Error("not a Durable Object state handle");
+          const sockets = typeof st.state.getWebSockets === "function" ? st.state.getWebSockets() : [];
+          const w = new Writer();
+          w.u32(sockets.length);
+          for (const socket of sockets) {
+            let handle = this.doSocketHandles.get(socket);
+            if (handle === undefined) {
+              handle = this.allocPersistent({ kind: HANDLE_WS, server: socket, client: null, accepted: true });
+              this.doSocketHandles.set(socket, handle);
+            }
+            w.u32(handle);
+          }
+          return replyOk(w.finish());
         });
       },
     };
@@ -971,6 +1011,13 @@ export class WorkerInstance {
     }
     const resp = first.resp;
     if (resp.status === 101) {
+      if (resp.websocket) {
+        // A Durable Object stub upgraded the connection; return its socket to the client.
+        if (wsHandle !== 0) this.releasePersistent(wsHandle);
+        const h = this.lookupHandle(resp.websocket);
+        if (h.kind !== HANDLE_WS) throw new Error("the handler returned 101 with an invalid WebSocket handle");
+        return this.upgradeResponse(h.server);
+      }
       if (wsHandle === 0 || !this.websocket(wsHandle).accepted) {
         throw new Error("the handler returned 101 without accepting a WebSocket");
       }
@@ -985,6 +1032,16 @@ export class WorkerInstance {
     const extra = this.doStateHandle !== 0 ? [this.doStateHandle] : [];
     const resp = await this.invoke(this.alarmHandler, env, ctx, () => new Uint8Array(0), extra);
     if (resp.status >= 400) throw new Error(decoder.decode(resp.body));
+  }
+
+  // The handle for a socket the Durable Object runtime handed to a hibernation callback.
+  doWsHandle(socket) {
+    let handle = this.doSocketHandles.get(socket);
+    if (handle === undefined) {
+      handle = this.allocPersistent({ kind: HANDLE_WS, server: socket, client: null, accepted: true });
+      this.doSocketHandles.set(socket, handle);
+    }
+    return handle;
   }
 
   async dispatchWsMessage(wsHandle, data) {

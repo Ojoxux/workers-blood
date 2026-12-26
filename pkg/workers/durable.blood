@@ -286,3 +286,32 @@ pub fn Storage.sql_with_params(st: Storage, sql: str, params: [D1Value]) -> str 
     let r = Reader.new(payload)
     r.get_str()?
 }
+
+/// Accepts `ws` with the Durable Object hibernation API (`ctx.acceptWebSocket`): the object may
+/// sleep while the connection stays open, and messages arrive at `worker_ws_message` /
+/// `worker_ws_close` (the same exports a Worker uses for WebSockets).
+pub fn DurableState.accept_websocket(s: DurableState, ws: WebSocket) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.do_accept_ws(s.handle, ws.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// The WebSockets currently accepted on this Durable Object (`ctx.getWebSockets()`).
+pub fn DurableState.web_sockets(s: DurableState) -> Vec<WebSocket> needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.do_get_websockets(s.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else { return Vec.new() }
+    let r = Reader.new(payload)
+    let count = r.get_u32()?
+    let sockets = Vec.with_capacity<WebSocket>(count.to_u64())
+    for _ in 0..count.to_u64() {
+        sockets.push(WebSocket { handle: r.get_u32()? })
+    }
+    sockets
+}

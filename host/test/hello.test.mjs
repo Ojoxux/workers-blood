@@ -250,7 +250,7 @@ import { FakeWebSocketPair } from "./fake-websocket.mjs";
 test("WebSocket upgrade, message echo and close", async () => {
   const inst = new WorkerInstance(module, {
     WebSocketPair: FakeWebSocketPair,
-    upgradeResponse: (webSocket) => ({ status: 101, webSocket }),
+    upgradeResponse: (webSocket) => ({ status: 101, webSocket, headers: new Headers() }),
   }).start();
   const resp = await inst.fetch(new Request("https://example.com/ws", { headers: { Upgrade: "websocket" } }), {});
   assert.equal(resp.status, 101);

@@ -117,12 +117,13 @@ export default serve(wasm);
 - Streaming request bodies (opt-in): `serve(wasm, { streamRequestBody: true })` (or the same option to
   `durableObject`) makes the host skip buffering; the handler reads chunks with
   `req.body_stream()` and `Stream.read()` / `read_text()` (while `req.body` stays empty).
-- Durable Objects: `storage()` with `get`, `put`, `get_bytes`, `put_bytes`, `delete`, `list`,
+- Durable Objects: `accept_websocket(ws)` (hibernation API; messages arrive at the same
+  `worker_ws_message` / `worker_ws_close` exports), `web_sockets()`, `storage()` with `get`, `put`, `get_bytes`, `put_bytes`, `delete`, `list`,
   `get_alarm`, `set_alarm`, `delete_alarm`, `delete_all`, `sql`, `sql_with_params`;
   `env.durable(name).get(id).fetch(req)`.
 
 ## Known limitations
 
-- DO WebSocket hibernation (`ctx.acceptWebSocket`), RPC (`WorkerEntrypoint`) and other
-  specialized bindings (AI, Vectorize, Hyperdrive, ...) are not wrapped yet.
+- RPC (`WorkerEntrypoint` methods) and specialized bindings (AI, Vectorize, Hyperdrive, ...)
+  are not wrapped yet.
 - Blood alpha workarounds live in `docs/blood-issues.md`.
