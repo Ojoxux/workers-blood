@@ -102,10 +102,14 @@ export default serve(wasm);
 - `workers.wait_until_fetch(req)` / `wait_until_fetch_url(url)` — `ctx.waitUntil` background fetch.
 - `env.var(name)`, `env.kv(name)`, `env.r2(name)`, `env.d1(name)`, `env.queue(name)`,
   `env.durable(name)`, `env.service(name)`.
-- KV: `get`, `get_text`, `get_with_metadata`, `put`, `put_text`, `put_with_options`, `delete`,
-  `list` (`KvListOptions`, `KvList`).
-- R2: `get`, `head`, `put`, `put_with_options`, `delete`, `list`.
-- D1: `prepare`, `bind` (typed `D1Value`), `all`, `first`, `raw`, `run`, `batch`, `exec`.
+- KV: `get`, `get_text`, `get_with_options` (`KvGetOptions`: `cache_ttl`), `get_text_with_options`,
+  `get_with_metadata`, `put`, `put_text`, `put_with_options`, `delete`, `list` (`KvListOptions`, `KvList`).
+- R2: `get`, `get_with_options` (`R2GetOptions`: `only_if_etag`, `only_if_uploaded_after`,
+  `range_offset`/`range_length`, `suffix`), `head`, `put`, `put_with_options` (`R2PutOptions`:
+  http metadata, `custom_metadata`, `only_if_etag_matches`, `only_if_etag_does_not_match`,
+  `only_if_uploaded_before`/`after`), `delete`, `delete_many`, `list`.
+- D1: `prepare`, `bind` (typed `D1Value`), `all`, `first`, `first_column`, `raw`,
+  `raw_with_options` (column names), `run`, `batch`, `exec`.
 - Queues: `send`, `send_text`, `send_with_options`, `send_batch`; consumer `QueueBatch`
   with `messages`, `ack`, `retry`, `retry_with_delay`, `ack_all`, `retry_all`.
 - WebSockets: `req.websocket()`, `accept`, `send`, `send_bytes`, `close`.

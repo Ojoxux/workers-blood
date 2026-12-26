@@ -163,11 +163,31 @@ pub fn D1Statement.first(stmt: D1Statement) -> Option<str> needs { Host } fails 
     .Some(r.get_str()?)
 }
 
-/// Every row as a JSON array of value arrays (D1 `.raw()`).
-pub fn D1Statement.raw(stmt: D1Statement) -> str needs { Host } fails { Error } {
+/// The value of column `col` in the first row as JSON text, or `None` when there are no rows.
+pub fn D1Statement.first_column(stmt: D1Statement, col: str) -> Option<str> needs { Host } fails { Error } {
     let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
     let cap = out.len()
-    let n = Host.d1_raw(stmt.handle, mut out.slice_mut(0, cap))
+    let n = Host.d1_first_column(stmt.handle, std.bytes.of_str(col), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else { return .None }
+    let r = Reader.new(payload)
+    .Some(r.get_str()?)
+}
+
+/// Every row as a JSON array of value arrays (D1 `.raw()`).
+pub fn D1Statement.raw(stmt: D1Statement) -> str needs { Host } fails { Error } {
+    stmt.raw_with_options(false)?
+}
+
+/// Like `raw`, but when `column_names` is true the first row is the column names.
+pub fn D1Statement.raw_with_options(stmt: D1Statement, column_names: bool) -> str needs { Host } fails { Error } {
+    let ow = Writer.new()
+    ow.put_bool(column_names)
+    let opt_bytes = ow.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.d1_raw(stmt.handle, opt_bytes, mut out.slice_mut(0, cap))
     host_finish(mut out, n)
     let reply = parse_reply(out)?
     let .Ok { payload } = reply else {

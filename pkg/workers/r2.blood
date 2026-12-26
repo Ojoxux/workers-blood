@@ -24,7 +24,7 @@ pub struct R2ObjectBody {
     pub body: Vec<u8>
 }
 
-/// Options for `R2Bucket.put`. Empty strings and false mean "not set".
+/// Options for `R2Bucket.put`. Empty strings and zeros mean "not set".
 pub struct R2PutOptions {
     pub content_type: str
     pub cache_control: str
@@ -33,6 +33,16 @@ pub struct R2PutOptions {
     pub content_language: str
     /// JSON object text; empty for none.
     pub custom_metadata: str
+    /// Conditional writes: only store when the current object's etag matches.
+    pub only_if_etag_matches: str
+    /// Conditional writes: only store when the current object's etag does not match.
+    pub only_if_etag_does_not_match: str
+    /// Conditional writes: only store when the current object was uploaded before this
+    /// unix millisecond time.
+    pub only_if_uploaded_before: u64
+    /// Conditional writes: only store when the current object was uploaded after this
+    /// unix millisecond time.
+    pub only_if_uploaded_after: u64
 }
 
 pub fn R2PutOptions.new() -> R2PutOptions {
@@ -43,6 +53,10 @@ pub fn R2PutOptions.new() -> R2PutOptions {
         content_encoding: ""
         content_language: ""
         custom_metadata: ""
+        only_if_etag_matches: ""
+        only_if_etag_does_not_match: ""
+        only_if_uploaded_before: 0
+        only_if_uploaded_after: 0
     }
 }
 
@@ -103,11 +117,42 @@ pub fn R2Object.decode(mut r: Reader) -> R2Object fails { Error } {
     }
 }
 
+/// Options for `R2Bucket.get_with_options`. Empty strings and zeros mean "not set".
+pub struct R2GetOptions {
+    /// Only return the object when its etag matches.
+    pub only_if_etag: str
+    /// Only return the object when uploaded after this unix millisecond time.
+    pub only_if_uploaded_after: u64
+    /// Byte range start; used when `range_length` > 0.
+    pub range_offset: u64
+    /// Byte range length; 0 means the whole object.
+    pub range_length: u64
+    /// Last `suffix` bytes of the object; takes precedence over the range.
+    pub suffix: u64
+}
+
+pub fn R2GetOptions.new() -> R2GetOptions {
+    R2GetOptions { only_if_etag: "", only_if_uploaded_after: 0, range_offset: 0, range_length: 0, suffix: 0 }
+}
+
 /// The object and its bytes, or `None` when `key` does not exist.
 pub fn R2Bucket.get(b: R2Bucket, key: str) -> Option<R2ObjectBody> needs { Host } fails { Error } {
+    b.get_with_options(key, R2GetOptions.new())?
+}
+
+/// The object and its bytes with explicit options, or `None` when it does not exist or a
+/// precondition failed.
+pub fn R2Bucket.get_with_options(b: R2Bucket, key: str, opts: R2GetOptions) -> Option<R2ObjectBody> needs { Host } fails { Error } {
+    let ow = Writer.new()
+    ow.put_str(opts.only_if_etag)
+    ow.put_u64(opts.only_if_uploaded_after)
+    ow.put_u64(opts.range_offset)
+    ow.put_u64(opts.range_length)
+    ow.put_u64(opts.suffix)
+    let opt_bytes = ow.finish()
     let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
     let cap = out.len()
-    let n = Host.r2_get(b.handle, std.bytes.of_str(key), mut out.slice_mut(0, cap))
+    let n = Host.r2_get(b.handle, std.bytes.of_str(key), opt_bytes, mut out.slice_mut(0, cap))
     host_finish(mut out, n)
     let reply = parse_reply(out)?
     let .Ok { payload } = reply else { return .None }
@@ -143,6 +188,10 @@ pub fn R2Bucket.put_with_options(b: R2Bucket, key: str, value: [u8], opts: R2Put
     ow.put_str(opts.content_encoding)
     ow.put_str(opts.content_language)
     ow.put_str(opts.custom_metadata)
+    ow.put_str(opts.only_if_etag_matches)
+    ow.put_str(opts.only_if_etag_does_not_match)
+    ow.put_u64(opts.only_if_uploaded_before)
+    ow.put_u64(opts.only_if_uploaded_after)
     let opt_bytes = ow.finish()
     let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
     let cap = out.len()
@@ -161,6 +210,22 @@ pub fn R2Bucket.delete(b: R2Bucket, key: str) -> () needs { Host } fails { Error
     let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
     let cap = out.len()
     let n = Host.r2_delete(b.handle, std.bytes.of_str(key), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Deletes several keys in one call.
+pub fn R2Bucket.delete_many(b: R2Bucket, keys: [str]) -> () needs { Host } fails { Error } {
+    let kw = Writer.new()
+    kw.put_u32(keys.len().to_u32())
+    for key in keys {
+        kw.put_str(key)
+    }
+    let encoded = kw.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.r2_delete_many(b.handle, encoded, mut out.slice_mut(0, cap))
     host_finish(mut out, n)
     let _ = parse_reply(out)?
     ()

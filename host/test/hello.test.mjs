@@ -313,3 +313,56 @@ test("concurrent streaming and fetch requests do not trap", async () => {
   assert.equal(await results[1].text(), "fetched 2 bytes");
   assert.equal(await results[2].text(), "fetched 2 bytes");
 });
+
+test("KV get passes cacheTtl to the binding", async () => {
+  const inst = makeInstance();
+  const kv = new FakeKV();
+  const env = { CACHE: kv };
+  await kv.put("k", "v");
+  const r = await inst.fetch(new Request("https://example.com/kv?key=k&ttl=120"), env);
+  assert.equal(await r.text(), "v");
+  assert.equal(kv.lastGetOptions.cacheTtl, 120);
+  assert.equal(kv.lastGetOptions.type, "arrayBuffer");
+});
+
+test("R2 get supports ranges, suffix and etag preconditions", async () => {
+  const inst = makeInstance();
+  const env = { BUCKET: new FakeR2() };
+  const put = await inst.fetch(new Request("https://example.com/r2?key=doc", { method: "PUT", body: "0123456789" }), env);
+  const etag = await put.text();
+  let r = await inst.fetch(new Request("https://example.com/r2?key=doc&offset=2&length=3"), env);
+  assert.equal(await r.text(), "234");
+  r = await inst.fetch(new Request("https://example.com/r2?key=doc&suffix=2"), env);
+  assert.equal(await r.text(), "89");
+  r = await inst.fetch(new Request("https://example.com/r2?key=doc&etag=%22nope%22"), env);
+  assert.equal(r.status, 404);
+  r = await inst.fetch(new Request(`https://example.com/r2?key=doc&etag=${encodeURIComponent(etag)}`), env);
+  assert.equal(await r.text(), "0123456789");
+});
+
+test("R2 conditional put and delete_many", async () => {
+  const inst = makeInstance();
+  const env = { BUCKET: new FakeR2() };
+  let r = await inst.fetch(new Request("https://example.com/r2?key=a", { method: "PUT", body: "x" }), env);
+  const etag = await r.text();
+  // Matching etag succeeds.
+  r = await inst.fetch(new Request(`https://example.com/r2?key=a&ifmatch=${encodeURIComponent(etag)}`, { method: "PUT", body: "y" }), env);
+  assert.equal(r.status, 201);
+  // Stale etag fails the precondition (500 from handler).
+  r = await inst.fetch(new Request(`https://example.com/r2?key=a&ifmatch=${encodeURIComponent(etag)}`, { method: "PUT", body: "z" }), env);
+  assert.equal(r.status, 500);
+  await inst.fetch(new Request("https://example.com/r2?key=b", { method: "PUT", body: "x" }), env);
+  r = await inst.fetch(new Request("https://example.com/r2/delete_many?keys=a,b"), env);
+  assert.equal(r.status, 204);
+  const list = await inst.fetch(new Request("https://example.com/r2/list"), env);
+  assert.equal(await list.text(), "");
+});
+
+test("D1 first_column and raw with column names", async () => {
+  const inst = makeInstance();
+  const env = { DB: new FakeD1() };
+  let r = await inst.fetch(new Request("https://example.com/d1/firstcol?sql=SELECT%20c&col=c"), env);
+  assert.equal(await r.text(), "42");
+  r = await inst.fetch(new Request("https://example.com/d1/rawcols?sql=SELECT"), env);
+  assert.deepEqual(JSON.parse(await r.text()), [["id", "name"], [1, "a"], [2, "b"]]);
+});

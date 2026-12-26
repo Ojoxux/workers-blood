@@ -2,16 +2,21 @@
 export class FakeKV {
   constructor() {
     this.map = new Map();
+    this.lastGetOptions = null;
   }
 
-  async get(key, type = "text") {
+  async get(key, options = "text") {
+    this.lastGetOptions = options;
+    const type = typeof options === "string" ? options : options.type ?? "text";
     const e = this.map.get(key);
     if (!e) return null;
     if (type === "arrayBuffer") return e.value.buffer.slice(e.value.byteOffset, e.value.byteOffset + e.value.byteLength);
     return new TextDecoder().decode(e.value);
   }
 
-  async getWithMetadata(key, type = "text") {
+  async getWithMetadata(key, options = "text") {
+    this.lastGetOptions = options;
+    const type = typeof options === "string" ? options : options.type ?? "text";
     const e = this.map.get(key);
     if (!e) return { value: null, metadata: null };
     const value = type === "arrayBuffer"

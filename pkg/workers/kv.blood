@@ -58,22 +58,40 @@ pub fn Env.kv(e: Env, name: str) -> Kv needs { Host } fails { Error } {
     Kv { handle: handle }
 }
 
-fn call_kv(handle: u32, key: str, op: u8) -> Vec<u8> needs { Host } {
+fn call_kv(handle: u32, key: str, opts: KvGetOptions, op: u8) -> Vec<u8> needs { Host } {
+    let ow = Writer.new()
+    ow.put_u32(opts.cache_ttl)
+    let opt_bytes = ow.finish()
     let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
     let cap = out.len()
     let k = std.bytes.of_str(key)
     let n = if op == 0 {
-        Host.kv_get(handle, k, mut out.slice_mut(0, cap))
+        Host.kv_get(handle, k, opt_bytes, mut out.slice_mut(0, cap))
     } else {
-        Host.kv_get_with_metadata(handle, k, mut out.slice_mut(0, cap))
+        Host.kv_get_with_metadata(handle, k, opt_bytes, mut out.slice_mut(0, cap))
     }
     host_finish(mut out, n)
     out
 }
 
+/// Options for `Kv.get_with_options` and `Kv.get_text_with_options`.
+pub struct KvGetOptions {
+    /// Cache TTL in seconds (Workers minimum 60); 0 uses the default.
+    pub cache_ttl: u32
+}
+
+pub fn KvGetOptions.new() -> KvGetOptions {
+    KvGetOptions { cache_ttl: 0 }
+}
+
 /// The raw value for `key`, or `None` when it does not exist.
 pub fn Kv.get(kv: Kv, key: str) -> Option<Vec<u8>> needs { Host } fails { Error } {
-    let reply = parse_reply(call_kv(kv.handle, key, 0))?
+    kv.get_with_options(key, KvGetOptions.new())?
+}
+
+/// The raw value for `key` with explicit options.
+pub fn Kv.get_with_options(kv: Kv, key: str, opts: KvGetOptions) -> Option<Vec<u8>> needs { Host } fails { Error } {
+    let reply = parse_reply(call_kv(kv.handle, key, opts, 0))?
     match reply {
         Reply.None => .None
         Reply.Ok { payload } => .Some(payload)
@@ -87,9 +105,16 @@ pub fn Kv.get_text(kv: Kv, key: str) -> Option<str> needs { Host } fails { Error
     .Some(text)
 }
 
+/// The value for `key` with explicit options, decoded as UTF-8.
+pub fn Kv.get_text_with_options(kv: Kv, key: str, opts: KvGetOptions) -> Option<str> needs { Host } fails { Error } {
+    let .Some(value) = kv.get_with_options(key, opts)? else { return .None }
+    let .Ok(text) = try std.text.from_utf8(value) else { return .None }
+    .Some(text)
+}
+
 /// The value and metadata for `key`, or `None` when it does not exist.
 pub fn Kv.get_with_metadata(kv: Kv, key: str) -> Option<KvEntry> needs { Host } fails { Error } {
-    let reply = parse_reply(call_kv(kv.handle, key, 1))?
+    let reply = parse_reply(call_kv(kv.handle, key, KvGetOptions.new(), 1))?
     let .Ok { payload } = reply else { return .None }
     let r = Reader.new(payload)
     let value = r.get_bytes()?

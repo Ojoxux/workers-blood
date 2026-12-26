@@ -29,7 +29,15 @@ fn handle_kv(req: workers.Request, env: workers.Env) -> workers.Response needs {
         let text = std.text.from_utf8(entry.value) ?? ""
         return workers.Response.text(200, "$text|${entry.metadata}")
     }
-    let .Some(value) = kv.get_text(key)? else { return workers.Response.text(404, "not found") }
+    let got = match req.query("ttl") {
+        .Some(ttl_text) => {
+            let o = workers.KvGetOptions.new()
+            o.cache_ttl = (std.num.parse_u64(ttl_text) ?? 0u64).to_u32()
+            kv.get_text_with_options(key, o)?
+        }
+        .None => kv.get_text(key)?
+    }
+    let .Some(value) = got else { return workers.Response.text(404, "not found") }
     workers.Response.text(200, value)
 }
 
@@ -47,11 +55,17 @@ fn handle_r2(req: workers.Request, env: workers.Env) -> workers.Response needs {
         }
         return workers.Response.text(200, out)
     }
+    if path == "/r2/delete_many" {
+        let names = (req.query("keys") ?? "").split(",")
+        bucket.delete_many(names)?
+        return workers.Response.empty(204)
+    }
     let key = req.query("key") ?? ""
     if key == "" { return workers.Response.text(400, "missing key") }
     if req.method == "POST" || req.method == "PUT" {
         let opts = workers.R2PutOptions.new()
         opts.content_type = req.header("content-type") ?? ""
+        opts.only_if_etag_matches = req.query("ifmatch") ?? ""
         let stored = bucket.put_with_options(key, req.body, opts)?
         return workers.Response.text(201, stored.etag)
     }
@@ -63,7 +77,12 @@ fn handle_r2(req: workers.Request, env: workers.Env) -> workers.Response needs {
         let .Some(o) = bucket.head(key)? else { return workers.Response.text(404, "not found") }
         return workers.Response.text(200, "${o.size}:${o.etag}")
     }
-    let .Some(entry) = bucket.get(key)? else { return workers.Response.text(404, "not found") }
+    let gopts = workers.R2GetOptions.new()
+    gopts.only_if_etag = req.query("etag") ?? ""
+    gopts.range_offset = std.num.parse_u64(req.query("offset") ?? "") ?? 0u64
+    gopts.range_length = std.num.parse_u64(req.query("length") ?? "") ?? 0u64
+    gopts.suffix = std.num.parse_u64(req.query("suffix") ?? "") ?? 0u64
+    let .Some(entry) = bucket.get_with_options(key, gopts)? else { return workers.Response.text(404, "not found") }
     let resp = workers.Response.new(200)
     resp.body = entry.body
     let ct = entry.object.http_metadata
@@ -109,6 +128,16 @@ fn handle_d1(req: workers.Request, env: workers.Env) -> workers.Response needs {
     if path == "/d1/raw" {
         let stmt = db.prepare(sql)?
         return workers.Response.text(200, stmt.raw()?)
+    }
+    if path == "/d1/rawcols" {
+        let stmt = db.prepare(sql)?
+        return workers.Response.text(200, stmt.raw_with_options(true)?)
+    }
+    if path == "/d1/firstcol" {
+        let stmt = db.prepare(sql)?
+        let col = req.query("col") ?? ""
+        let .Some(value) = stmt.first_column(col)? else { return workers.Response.text(404, "no rows") }
+        return workers.Response.text(200, value)
     }
     if path == "/d1/run" {
         let stmt = db.prepare(sql)?

@@ -45,12 +45,14 @@ const SUSPENDING = new Set([
   "wb_r2_head",
   "wb_r2_put",
   "wb_r2_delete",
+  "wb_r2_delete_many",
   "wb_r2_list",
   "wb_d1_prepare",
   "wb_d1_bind",
   "wb_d1_all",
   "wb_d1_run",
   "wb_d1_first",
+  "wb_d1_first_column",
   "wb_d1_raw",
   "wb_d1_batch",
   "wb_d1_exec",
@@ -172,20 +174,22 @@ export class WorkerInstance {
         if (value == null) return 0;
         return this.allocHandle(call, { kind, name, value });
       },
-      wb_kv_get: async (handle, keyPtr, keyLen, outPtr, outCap) => {
+      wb_kv_get: async (handle, keyPtr, keyLen, optsPtr, optsLen, outPtr, outCap) => {
         return this.op(outPtr, outCap, async () => {
           const kv = this.binding(handle, BINDING_KV);
           const key = decoder.decode(this.read(keyPtr, keyLen));
-          const value = await kv.get(key, "arrayBuffer");
+          const opts = decodeKvGetOptions(this.read(optsPtr, optsLen));
+          const value = await kv.get(key, { type: "arrayBuffer", ...opts });
           if (value == null) return replyNone();
           return replyOk(toBytes(value));
         });
       },
-      wb_kv_get_with_metadata: async (handle, keyPtr, keyLen, outPtr, outCap) => {
+      wb_kv_get_with_metadata: async (handle, keyPtr, keyLen, optsPtr, optsLen, outPtr, outCap) => {
         return this.op(outPtr, outCap, async () => {
           const kv = this.binding(handle, BINDING_KV);
           const key = decoder.decode(this.read(keyPtr, keyLen));
-          const { value, metadata } = await kv.getWithMetadata(key, "arrayBuffer");
+          const opts = decodeKvGetOptions(this.read(optsPtr, optsLen));
+          const { value, metadata } = await kv.getWithMetadata(key, { type: "arrayBuffer", ...opts });
           if (value == null) return replyNone();
           const w = new Writer();
           w.blob(toBytes(value));
@@ -236,11 +240,12 @@ export class WorkerInstance {
           return replyOk(w.finish());
         });
       },
-      wb_r2_get: async (handle, keyPtr, keyLen, outPtr, outCap) => {
+      wb_r2_get: async (handle, keyPtr, keyLen, optsPtr, optsLen, outPtr, outCap) => {
         return this.op(outPtr, outCap, async () => {
           const bucket = this.binding(handle, BINDING_R2);
           const key = decoder.decode(this.read(keyPtr, keyLen));
-          const obj = await bucket.get(key);
+          const opts = decodeR2GetOptions(this.read(optsPtr, optsLen));
+          const obj = await bucket.get(key, opts);
           if (obj == null) return replyNone();
           const body = new Uint8Array(await obj.arrayBuffer());
           const w = new Writer();
@@ -277,6 +282,17 @@ export class WorkerInstance {
           const bucket = this.binding(handle, BINDING_R2);
           const key = decoder.decode(this.read(keyPtr, keyLen));
           await bucket.delete(key);
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_r2_delete_many: async (handle, keysPtr, keysLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const bucket = this.binding(handle, BINDING_R2);
+          const r = new Reader(this.read(keysPtr, keysLen));
+          const count = r.u32();
+          const keys = [];
+          for (let i = 0; i < count; i++) keys.push(r.str());
+          await bucket.delete(keys);
           return replyOk(new Uint8Array(0));
         });
       },
@@ -349,9 +365,20 @@ export class WorkerInstance {
           return replyOk(w.finish());
         });
       },
-      wb_d1_raw: async (stmtHandle, outPtr, outCap) => {
+      wb_d1_first_column: async (stmtHandle, colPtr, colLen, outPtr, outCap) => {
         return this.op(outPtr, outCap, async () => {
-          const rows = await this.statement(stmtHandle).raw();
+          const col = decoder.decode(this.read(colPtr, colLen));
+          const value = await this.statement(stmtHandle).first(col);
+          if (value === null || value === undefined) return replyNone();
+          const w = new Writer();
+          w.str(JSON.stringify(value));
+          return replyOk(w.finish());
+        });
+      },
+      wb_d1_raw: async (stmtHandle, optsPtr, optsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const columnNames = new Reader(this.read(optsPtr, optsLen)).u8() !== 0;
+          const rows = await this.statement(stmtHandle).raw(columnNames ? { columnNames: true } : undefined);
           const w = new Writer();
           w.str(JSON.stringify(rows));
           return replyOk(w.finish());
@@ -1040,6 +1067,14 @@ function decodeKvPutOptions(bytes) {
   return opts;
 }
 
+function decodeKvGetOptions(bytes) {
+  const r = new Reader(bytes);
+  const cacheTtl = r.u32();
+  const opts = {};
+  if (cacheTtl > 0) opts.cacheTtl = cacheTtl;
+  return opts;
+}
+
 function writeR2Object(w, obj) {
   w.str(obj.key ?? "");
   w.u64(obj.size ?? 0);
@@ -1063,9 +1098,34 @@ function decodeR2PutOptions(bytes) {
   if (contentEncoding) httpMetadata.contentEncoding = contentEncoding;
   if (contentLanguage) httpMetadata.contentLanguage = contentLanguage;
   const customMetadata = r.str();
+  const etagMatches = r.str();
+  const etagDoesNotMatch = r.str();
+  const uploadedBefore = Number(r.u64());
+  const uploadedAfter = Number(r.u64());
   const opts = {};
   if (Object.keys(httpMetadata).length > 0) opts.httpMetadata = httpMetadata;
   if (customMetadata !== "") opts.customMetadata = JSON.parse(customMetadata);
+  const onlyIf = {};
+  if (etagMatches) onlyIf.etagMatches = etagMatches;
+  if (etagDoesNotMatch) onlyIf.etagDoesNotMatch = etagDoesNotMatch;
+  if (uploadedBefore > 0) onlyIf.uploadedBefore = new Date(uploadedBefore);
+  if (uploadedAfter > 0) onlyIf.uploadedAfter = new Date(uploadedAfter);
+  if (Object.keys(onlyIf).length > 0) opts.onlyIf = onlyIf;
+  return opts;
+}
+
+function decodeR2GetOptions(bytes) {
+  const r = new Reader(bytes);
+  const onlyIfEtag = r.str();
+  const uploadedAfter = Number(r.u64());
+  const rangeOffset = Number(r.u64());
+  const rangeLength = Number(r.u64());
+  const suffix = Number(r.u64());
+  const opts = {};
+  if (onlyIfEtag) opts.onlyIf = { etagMatches: onlyIfEtag };
+  if (uploadedAfter > 0) opts.onlyIf = { ...(opts.onlyIf ?? {}), uploadedAfter: new Date(uploadedAfter) };
+  if (suffix > 0) opts.range = { suffix };
+  else if (rangeLength > 0) opts.range = { offset: rangeOffset, length: rangeLength };
   return opts;
 }
 

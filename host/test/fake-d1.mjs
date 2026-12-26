@@ -15,14 +15,16 @@ export class FakeD1 {
         log.push({ op: "run", sql, params });
         return { success: true, results: [], meta: { changes: 1, last_row_id: 7 } };
       },
-      async first() {
-        log.push({ op: "first", sql, params });
+      async first(col) {
+        log.push({ op: "first", sql, params, col });
         if (sql.includes("empty")) return null;
+        if (col) return { c: 42 }[col] ?? null;
         return { sql, params };
       },
-      async raw() {
-        log.push({ op: "raw", sql, params });
-        return [[1, "a"], [2, "b"]];
+      async raw(options) {
+        log.push({ op: "raw", sql, params, options });
+        const rows = [[1, "a"], [2, "b"]];
+        return options?.columnNames ? [["id", "name"], ...rows] : rows;
       },
       bind(...values) {
         return make(values);
