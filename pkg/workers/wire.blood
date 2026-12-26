@@ -118,3 +118,19 @@ pub fn Writer.put_bool(mut w: Writer, v: bool) {
 pub fn Reader.get_bool(mut r: Reader) -> bool fails { Error } {
     r.get_u8()? != 0
 }
+
+pub fn Writer.put_i64(mut w: Writer, v: i64) {
+    w.put_u64(v.to_u64())
+}
+
+pub fn Reader.get_i64(mut r: Reader) -> i64 fails { Error } {
+    r.get_u64()?.to_i64()
+}
+
+pub fn Writer.put_f64(mut w: Writer, v: f64) {
+    w.put_u64(v.to_bits())
+}
+
+pub fn Reader.get_f64(mut r: Reader) -> f64 fails { Error } {
+    std.f64.from_bits(r.get_u64()?)
+}

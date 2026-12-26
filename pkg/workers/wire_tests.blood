@@ -42,3 +42,12 @@ test "writer and reader round-trip u64 and bool" {
     assert r.get_bool()? == true
     assert r.get_bool()? == false
 }
+
+test "writer and reader round-trip i64 and f64" {
+    let w = Writer.new()
+    w.put_i64(-123456789)
+    w.put_f64(1.5)
+    let r = Reader.new(w.finish())
+    assert r.get_i64()? == -123456789
+    assert r.get_f64()? == 1.5
+}
