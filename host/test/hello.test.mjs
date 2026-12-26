@@ -295,3 +295,21 @@ test("service bindings forward requests to another Worker", async () => {
   const r = await inst.fetch(new Request("https://example.com/svc"), { OTHER });
   assert.equal(await r.text(), "service said: hi from https://other.internal/hello");
 });
+
+test("concurrent streaming and fetch requests do not trap", async () => {
+  const inst = makeInstance({
+    fetch: async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return new Response("ok");
+    },
+  });
+  const results = await Promise.all([
+    inst.fetch(new Request("https://example.com/stream"), {}),
+    inst.fetch(new Request("https://example.com/fetch"), {}),
+    inst.fetch(new Request("https://example.com/fetch"), {}),
+  ]);
+  assert.equal(results[0].status, 200);
+  assert.equal(await results[0].text(), "data: one\n\ndata: two\n\n");
+  assert.equal(await results[1].text(), "fetched 2 bytes");
+  assert.equal(await results[2].text(), "fetched 2 bytes");
+});
