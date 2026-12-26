@@ -1,0 +1,29 @@
+namespace hello;
+
+fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    if req.url.ends_with("/echo") {
+        let body = req.text() ?? ""
+        return workers.Response.text(200, "echo: $body")
+    }
+    if req.url.ends_with("/fetch") {
+        let resp = workers.fetch_url("https://example.com/")?
+        return workers.Response.text(200, "fetched ${resp.body.len()} bytes")
+    }
+    workers.Response.text(200, "hello from Blood on Workers")
+}
+
+@export("worker_open")
+pub fn wb_open() -> u64 { workers.open() }
+
+@export("worker_close")
+pub fn wb_close(handle: u64) { workers.close(handle) }
+
+@export("worker_out")
+pub fn wb_out(handle: u64, mut out: [u8]) -> u32 { workers.out(handle, mut out) }
+
+@export("worker_fetch")
+pub fn wb_fetch(state: u64, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_fetch(state, input, mut out) { req, env => try handle(req, env) }
+}
+
+pub fn main() {}

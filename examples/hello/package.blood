@@ -1,0 +1,10 @@
+/// A minimal Worker written in Blood.
+Package {
+    name: "hello"
+    entry: "hello.main"
+    caps: []
+    deps: [Dep { name: "workers", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["wb_*", "worker_*"]
+    }
+}
