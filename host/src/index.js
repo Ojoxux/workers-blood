@@ -1,4 +1,6 @@
-// Workers entry helper: `export default serve(wasmModule)`.
+// Workers entry helpers:
+//   export default serve(wasmModule);                       // Worker (fetch, scheduled, queue, tail)
+//   export const Room = durableObject(wasmModule);          // Durable Object class
 
 import { WorkerInstance } from "./instance.js";
 
@@ -20,6 +22,32 @@ export function serve(module, options = {}) {
     worker.tail = (events, env, ctx) => instance.tail(events, env, ctx);
   }
   return worker;
+}
+
+// Returns a Durable Object class backed by the module's worker_do_fetch / worker_do_alarm
+// exports. Each Durable Object instance gets its own wasm instance and state handle.
+export function durableObject(module, options = {}) {
+  return class BloodDurableObject {
+    constructor(ctx, env) {
+      this.ctx = ctx;
+      this.env = env;
+      this.instance = new WorkerInstance(module, {
+        ...options,
+        fetchHandler: "worker_do_fetch",
+        alarmHandler: "worker_do_alarm",
+      });
+      this.instance.start();
+      this.instance.setDurableState(ctx);
+    }
+
+    fetch(request) {
+      return this.instance.fetch(request, this.env, this.ctx);
+    }
+
+    alarm() {
+      return this.instance.alarm(this.env, this.ctx);
+    }
+  };
 }
 
 export { WorkerInstance };

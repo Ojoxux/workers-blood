@@ -46,6 +46,18 @@ pub extern service Host {
     fn stream_response(call: u32, status: u16, headers: [u8], mut out: [u8]) -> u32 = "wb_stream_response"
     fn stream_write(stream: u32, data: [u8], mut out: [u8]) -> u32 = "wb_stream_write"
     fn stream_close(stream: u32, mut out: [u8]) -> u32 = "wb_stream_close"
+    fn storage_get(state: u32, key: [u8], mut out: [u8]) -> u32 = "wb_storage_get"
+    fn storage_put(state: u32, key: [u8], json: [u8], mut out: [u8]) -> u32 = "wb_storage_put"
+    fn storage_get_bytes(state: u32, key: [u8], mut out: [u8]) -> u32 = "wb_storage_get_bytes"
+    fn storage_put_bytes(state: u32, key: [u8], value: [u8], mut out: [u8]) -> u32 = "wb_storage_put_bytes"
+    fn storage_delete(state: u32, key: [u8], mut out: [u8]) -> u32 = "wb_storage_delete"
+    fn storage_list(state: u32, opts: [u8], mut out: [u8]) -> u32 = "wb_storage_list"
+    fn storage_get_alarm(state: u32, mut out: [u8]) -> u32 = "wb_storage_get_alarm"
+    fn storage_set_alarm(state: u32, time_ms: u64, mut out: [u8]) -> u32 = "wb_storage_set_alarm"
+    fn storage_delete_alarm(state: u32, mut out: [u8]) -> u32 = "wb_storage_delete_alarm"
+    fn storage_delete_all(state: u32, mut out: [u8]) -> u32 = "wb_storage_delete_all"
+    fn do_get(ns: u32, name: [u8], mut out: [u8]) -> u32 = "wb_do_get"
+    fn do_fetch(stub: u32, req: [u8], mut out: [u8]) -> u32 = "wb_do_fetch"
 }
 
 /// A parsed host reply envelope.

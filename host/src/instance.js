@@ -21,10 +21,13 @@ export const BINDING_KV = 1;
 export const BINDING_R2 = 2;
 export const BINDING_D1 = 3;
 export const BINDING_QUEUE = 4;
+const BINDING_DO = 5;
 const HANDLE_D1_STMT = 10;
 const HANDLE_QUEUE_MSG = 11;
 const HANDLE_WS = 12;
 const HANDLE_STREAM = 13;
+const HANDLE_DO_STATE = 14;
+const HANDLE_DO_STUB = 15;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -52,6 +55,18 @@ const SUSPENDING = new Set([
   "wb_d1_exec",
   "wb_queue_send",
   "wb_queue_send_batch",
+  "wb_storage_get",
+  "wb_storage_put",
+  "wb_storage_get_bytes",
+  "wb_storage_put_bytes",
+  "wb_storage_delete",
+  "wb_storage_list",
+  "wb_storage_get_alarm",
+  "wb_storage_set_alarm",
+  "wb_storage_delete_alarm",
+  "wb_storage_delete_all",
+  "wb_do_get",
+  "wb_do_fetch",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -65,6 +80,9 @@ export class WorkerInstance {
     }
     this.module = module;
     this.fetchImpl = options.fetch ?? ((...args) => globalThis.fetch(...args));
+    this.fetchHandler = options.fetchHandler ?? "worker_fetch";
+    this.alarmHandler = options.alarmHandler ?? "worker_do_alarm";
+    this.doStateHandle = 0;
     this.WebSocketPair = options.WebSocketPair ?? globalThis.WebSocketPair;
     this.upgradeResponse = options.upgradeResponse ?? ((socket) => new Response(null, { status: 101, webSocket: socket }));
     this.env = {};
@@ -492,6 +510,129 @@ export class WorkerInstance {
           return replyOk(new Uint8Array(0));
         });
       },
+      wb_storage_get: async (stateHandle, keyPtr, keyLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const storage = this.storage(stateHandle);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const value = await storage.get(key);
+          if (value === undefined) return replyNone();
+          const w = new Writer();
+          w.str(JSON.stringify(value));
+          return replyOk(w.finish());
+        });
+      },
+      wb_storage_put: async (stateHandle, keyPtr, keyLen, jsonPtr, jsonLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const storage = this.storage(stateHandle);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const value = JSON.parse(decoder.decode(this.read(jsonPtr, jsonLen)));
+          await storage.put(key, value);
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_storage_get_bytes: async (stateHandle, keyPtr, keyLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const storage = this.storage(stateHandle);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const value = await storage.get(key);
+          if (value === undefined) return replyNone();
+          return replyOk(toBytes(value));
+        });
+      },
+      wb_storage_put_bytes: async (stateHandle, keyPtr, keyLen, valPtr, valLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const storage = this.storage(stateHandle);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const value = this.read(valPtr, valLen);
+          await storage.put(key, value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_storage_delete: async (stateHandle, keyPtr, keyLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const storage = this.storage(stateHandle);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          await storage.delete(key);
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_storage_list: async (stateHandle, optsPtr, optsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const storage = this.storage(stateHandle);
+          const r = new Reader(this.read(optsPtr, optsLen));
+          const prefix = r.str();
+          const start = r.str();
+          const end = r.str();
+          const reverse = r.u8() !== 0;
+          const limit = r.u32();
+          const query = {};
+          if (prefix) query.prefix = prefix;
+          if (start) query.start = start;
+          if (end) query.end = end;
+          if (reverse) query.reverse = true;
+          if (limit) query.limit = limit;
+          const listed = await storage.list(query);
+          const pairs = listed instanceof Map ? [...listed.entries()] : Object.entries(listed ?? {});
+          const w = new Writer();
+          w.u32(pairs.length);
+          for (const [key, value] of pairs) {
+            w.str(String(key));
+            w.str(JSON.stringify(value === undefined ? null : value));
+          }
+          const complete = limit ? pairs.length < limit : true;
+          w.u8(complete ? 1 : 0);
+          return replyOk(w.finish());
+        });
+      },
+      wb_storage_get_alarm: async (stateHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const time = await this.storage(stateHandle).getAlarm();
+          if (time == null) return replyNone();
+          const w = new Writer();
+          w.u64(time);
+          return replyOk(w.finish());
+        });
+      },
+      wb_storage_set_alarm: async (stateHandle, timeMs, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          await this.storage(stateHandle).setAlarm(Number(timeMs));
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_storage_delete_alarm: async (stateHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          await this.storage(stateHandle).deleteAlarm();
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_storage_delete_all: async (stateHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          await this.storage(stateHandle).deleteAll();
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_do_get: async (nsHandle, namePtr, nameLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const ns = this.binding(nsHandle, BINDING_DO);
+          const name = decoder.decode(this.read(namePtr, nameLen));
+          const stub = ns.get(ns.idFromName(name));
+          const handle = this.allocHandle(nsHandle >>> 16, { kind: HANDLE_DO_STUB, stub });
+          const w = new Writer();
+          w.u32(handle);
+          return replyOk(w.finish());
+        });
+      },
+      wb_do_fetch: async (stubHandle, reqPtr, reqLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const stub = this.doStub(stubHandle);
+          const req = decodeRequest(this.read(reqPtr, reqLen));
+          const init = { method: req.method, headers: req.headers };
+          if (req.body.length > 0 && req.method !== "GET" && req.method !== "HEAD") init.body = req.body;
+          const resp = await stub.fetch(new Request(req.url, init));
+          const body = new Uint8Array(await resp.arrayBuffer());
+          return replyOk(encodeResponse({ status: resp.status, headers: resp.headers, body }));
+        });
+      },
     };
 
     const imports = { env: {} };
@@ -600,7 +741,7 @@ export class WorkerInstance {
       }
     }
     this.handlers = {};
-    for (const name of ["worker_fetch", "worker_scheduled", "worker_queue", "worker_tail", "worker_ws_message", "worker_ws_close"]) {
+    for (const name of ["worker_fetch", "worker_scheduled", "worker_queue", "worker_tail", "worker_ws_message", "worker_ws_close", "worker_do_fetch", "worker_do_alarm"]) {
       if (typeof this.ex[name] === "function") {
         this.handlers[name] = WebAssembly.promising(this.ex[name]);
       }
@@ -682,6 +823,25 @@ export class WorkerInstance {
     return h;
   }
 
+  doStub(handle) {
+    const h = this.lookupHandle(handle);
+    if (h.kind !== HANDLE_DO_STUB) throw new Error("not a Durable Object stub handle");
+    return h.stub;
+  }
+
+  storage(stateHandle) {
+    const h = this.lookupHandle(stateHandle);
+    if (h.kind !== HANDLE_DO_STATE) throw new Error("not a Durable Object state handle");
+    if (!h.state || !h.state.storage) throw new Error("this Durable Object has no storage");
+    return h.state.storage;
+  }
+
+  // Makes the Durable Object state available to the wasm handlers (persistent handle).
+  setDurableState(ctx) {
+    this.doStateHandle = this.allocPersistent({ kind: HANDLE_DO_STATE, state: ctx });
+    return this;
+  }
+
   // --- handlers -------------------------------------------------------------
 
   async fetch(request, env = {}, ctx = {}) {
@@ -706,7 +866,8 @@ export class WorkerInstance {
     const headPromise = new Promise((r) => {
       resolveHead = r;
     });
-    const run = this.invoke("worker_fetch", env, ctx, () => input, [], (call) => {
+    const extra = this.doStateHandle !== 0 ? [this.doStateHandle] : [];
+    const run = this.invoke(this.fetchHandler, env, ctx, () => input, extra, (call) => {
       this.headResolvers.set(call, resolveHead);
     });
     const first = await Promise.race([
@@ -730,6 +891,12 @@ export class WorkerInstance {
     if (wsHandle !== 0) this.releasePersistent(wsHandle);
     const hasBody = !NULL_BODY_STATUSES.has(resp.status);
     return new Response(hasBody ? resp.body : null, { status: resp.status, headers: resp.headers });
+  }
+
+  async alarm(env = {}, ctx = {}) {
+    const extra = this.doStateHandle !== 0 ? [this.doStateHandle] : [];
+    const resp = await this.invoke(this.alarmHandler, env, ctx, () => new Uint8Array(0), extra);
+    if (resp.status >= 400) throw new Error(decoder.decode(resp.body));
   }
 
   async dispatchWsMessage(wsHandle, data) {
