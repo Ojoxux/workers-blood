@@ -72,8 +72,47 @@ pub fn Request.query(r: Request, name: str) -> Option<str> {
         let eq = pair.find("=") ?? pair.len()
         if pair[0..eq] == name {
             if eq == pair.len() { return .Some("") }
-            return .Some(pair[eq + 1..pair.len()].clone())
+            let raw = pair[eq + 1..pair.len()].clone()
+            return .Some(percent_decode(raw))
         }
     }
     .None
+}
+
+fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// Decodes a URL query component: `+` becomes a space and `%XX` becomes its byte.
+/// Invalid escapes stay as written; a result that is not UTF-8 falls back to the input.
+pub fn percent_decode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    let len = s.len()
+    while i < len {
+        let b = s.byte(i)
+        if b == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else if b == '%' && i + 2 < len {
+            let hi = hex_value(s.byte(i + 1))
+            let lo = hex_value(s.byte(i + 2))
+            if hi.is_some() && lo.is_some() {
+                out.push_byte((hi ?? 0u8) * 16 + (lo ?? 0u8))
+                i += 3
+            } else {
+                out.push_byte(b)
+                i += 1
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    std.text.from_utf8(std.bytes.Bytes.into_vec(move out)) catch {
+        _ => s.clone()
+    }
 }

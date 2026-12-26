@@ -37,3 +37,14 @@ test "request query reads named parameters" {
     let none = Request.new("GET", "https://example.com/x")
     assert none.query("a").is_none()
 }
+
+test "request query decodes percent escapes and plus" {
+    let r = Request.new("GET", "https://example.com/x?q=hello+world%21&pct=%2Fpath")
+    assert (r.query("q") ?? "") == "hello world!"
+    assert (r.query("pct") ?? "") == "/path"
+}
+
+test "percent_decode leaves invalid escapes alone" {
+    assert percent_decode("a%zzb") == "a%zzb"
+    assert percent_decode("a%2") == "a%2"
+}
