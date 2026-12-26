@@ -1,0 +1,61 @@
+namespace workers;
+
+/// Per-instance scratch state: the last encoded reply, kept so the host can drain it with
+/// `worker_out` when it did not fit the host's first output buffer.
+struct ServeState {
+    out: Vec<u8>
+}
+
+/// Opens a worker state box and returns its handle. The JS host calls this once per instance.
+pub fn open() -> u64 {
+    std.hot.box_new<ServeState>(ServeState { out: Vec.new<u8>() })
+}
+
+/// Frees a state box.
+pub fn close(handle: u64) {
+    let _ = std.hot.try_box_drop<ServeState>(handle)
+}
+
+/// Copies the last reply into `out` and returns the number of bytes written.
+pub fn out(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ServeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ServeState>(handle, move s) }
+    let cap = out.len()
+    let n = if s.out.len() < cap { s.out.len() } else { cap }
+    for i in 0u64..n { out[i] = s.out[i] }
+    n.to_u32()
+}
+
+/// Stores an encoded reply in the state box and copies it into `out` as far as it fits.
+/// Returns the whole reply length so the host knows whether to call `worker_out`.
+fn store_reply(handle: u64, move reply: Vec<u8>, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ServeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ServeState>(handle, move s) }
+    s.out = reply
+    let cap = out.len()
+    let n = if s.out.len() < cap { s.out.len() } else { cap }
+    for i in 0u64..n { out[i] = s.out[i] }
+    s.out.len().to_u32()
+}
+
+/// Runs `handler` for one `fetch` event and writes the encoded response into `out`.
+/// Use from an `@export("wb_fetch")` entry:
+///   workers.serve_fetch(state, input, mut out) { req, env => handle(req, env) }
+@inline
+pub fn serve_fetch(
+    state: u64,
+    input: [u8],
+    mut out: [u8],
+    handler: (Request, Env) -> Result<Response, Error>,
+) -> u32 needs { Host } {
+    let resp = match try Request.decode(input) {
+        .Ok(req) => match handler(req, Env.new()) {
+            .Ok(r) => r
+            .Err(e) => Response.error(500, e.message())
+        }
+        .Err(e) => Response.error(400, "bad request: ${e.message()}")
+    }
+    let w = Writer.new()
+    resp.encode(mut w)
+    store_reply(state, move w.finish(), mut out)
+}
