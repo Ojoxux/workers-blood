@@ -1,0 +1,41 @@
+namespace workers;
+
+/// The event passed to a cron trigger handler.
+pub struct ScheduledEvent {
+    /// The cron expression that fired.
+    pub cron: str
+    /// Scheduled time in unix milliseconds.
+    pub scheduled_time: u64
+}
+
+pub fn ScheduledEvent.encode(e: ScheduledEvent, mut w: Writer) {
+    w.put_str(e.cron)
+    w.put_u64(e.scheduled_time)
+}
+
+pub fn ScheduledEvent.decode(data: [u8]) -> ScheduledEvent fails { Error } {
+    let r = Reader.new(data)
+    ScheduledEvent { cron: r.get_str()?, scheduled_time: r.get_u64()? }
+}
+
+/// Runs `handler` for one cron event. Use from an `@export("worker_scheduled")` entry:
+///   workers.serve_scheduled(state, call, input, mut out) { ev, env => run_cron(ev, env) }
+@inline
+pub fn serve_scheduled(
+    state: u64,
+    call: u32,
+    input: [u8],
+    mut out: [u8],
+    handler: (ScheduledEvent, Env) -> Result<(), Error>,
+) -> u32 needs { Host } {
+    let resp = match try ScheduledEvent.decode(input) {
+        .Ok(ev) => match handler(ev, Env.new(call)) {
+            .Ok(_) => Response.empty(200)
+            .Err(e) => Response.error(500, e.message())
+        }
+        .Err(e) => Response.error(400, "bad scheduled input: ${e.message()}")
+    }
+    let w = Writer.new()
+    resp.encode(mut w)
+    store_reply(state, move w.finish(), mut out)
+}

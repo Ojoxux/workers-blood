@@ -381,7 +381,7 @@ export class WorkerInstance {
     const call = handle >>> 16;
     const table = this.calls.get(call);
     const value = table?.[handle & 0xffff];
-    if (value === undefined) throw new Error(`stale or unknown host handle `);
+    if (value === undefined) throw new Error(`stale or unknown host handle ${handle}`);
     return value;
   }
 
@@ -403,7 +403,7 @@ export class WorkerInstance {
   // Returns the binding behind `handle`, checking that it has the expected kind.
   binding(handle, kind) {
     const h = this.lookupHandle(handle);
-    if (h.kind !== kind) throw new Error(`binding  is not of kind `);
+    if (h.kind !== kind) throw new Error(`binding ${h.name} is not of kind ${kind}`);
     return h.value;
   }
 
@@ -413,14 +413,27 @@ export class WorkerInstance {
     if (this.ex) return this;
     this.ex = new WebAssembly.Instance(this.module, this.imports()).exports;
     if (typeof this.ex.__wasm_call_ctors === "function") this.ex.__wasm_call_ctors();
-    for (const name of ["worker_open", "worker_close", "worker_out", "worker_fetch"]) {
+    for (const name of ["worker_open", "worker_close", "worker_out"]) {
       if (typeof this.ex[name] !== "function") {
         throw new Error(`the wasm module does not export ${name}; did you add the @export lines?`);
       }
     }
+    this.handlers = {};
+    for (const name of ["worker_fetch", "worker_scheduled", "worker_queue", "worker_tail"]) {
+      if (typeof this.ex[name] === "function") {
+        this.handlers[name] = WebAssembly.promising(this.ex[name]);
+      }
+    }
+    if (Object.keys(this.handlers).length === 0) {
+      throw new Error("the wasm module exports no handler (worker_fetch, worker_scheduled, ...)");
+    }
     this.state = BigInt(this.ex.worker_open());
-    this.callFetch = WebAssembly.promising(this.ex.worker_fetch);
     return this;
+  }
+
+  hasHandler(name) {
+    this.start();
+    return this.handlers[name] !== undefined;
   }
 
   dispose() {
@@ -429,41 +442,56 @@ export class WorkerInstance {
     this.ex = null;
   }
 
-  // --- handlers -------------------------------------------------------------
-
-  async fetch(request, env = {}, ctx = {}) {
+  // Runs one exported handler: copies `input` into wasm memory, awaits the promising export,
+  // drains the reply with worker_out when it did not fit, and decodes the Response frame.
+  async invoke(name, input, env) {
     this.start();
+    const fn = this.handlers[name];
+    if (!fn) throw new Error(`the wasm module does not export ${name}`);
     this.env = env;
-    const body = new Uint8Array(await request.arrayBuffer());
-    const encoded = encodeRequest({
-      method: request.method,
-      url: request.url,
-      headers: request.headers,
-      body,
-    });
-    const inPtr = this.alloc(encoded);
+    const inPtr = this.alloc(input);
     let outCap = INITIAL_OUT;
     let outPtr = this.alloc(new Uint8Array(outCap));
     const call = this.nextCall;
     this.nextCall = (this.nextCall + 1) & 0xffff;
     if (this.nextCall === 0) this.nextCall = 1;
     try {
-      let needed = Number(await this.callFetch(this.state, call, inPtr, encoded.length, outPtr, outCap));
+      let needed = Number(await fn(this.state, call, inPtr, input.length, outPtr, outCap));
       if (needed > outCap) {
         this.free(outPtr, outCap);
         outCap = needed;
         outPtr = this.alloc(new Uint8Array(outCap));
         needed = Number(this.ex.worker_out(this.state, outPtr, outCap));
       }
-      const reply = this.read(outPtr, needed);
-      const resp = decodeResponse(reply);
-      const hasBody = !NULL_BODY_STATUSES.has(resp.status);
-      return new Response(hasBody ? resp.body : null, { status: resp.status, headers: resp.headers });
+      return decodeResponse(this.read(outPtr, needed));
     } finally {
-      this.free(inPtr, encoded.length);
+      this.free(inPtr, input.length);
       this.free(outPtr, outCap);
       this.calls.delete(call);
     }
+  }
+
+  // --- handlers -------------------------------------------------------------
+
+  async fetch(request, env = {}, ctx = {}) {
+    const body = new Uint8Array(await request.arrayBuffer());
+    const input = encodeRequest({
+      method: request.method,
+      url: request.url,
+      headers: request.headers,
+      body,
+    });
+    const resp = await this.invoke("worker_fetch", input, env);
+    const hasBody = !NULL_BODY_STATUSES.has(resp.status);
+    return new Response(hasBody ? resp.body : null, { status: resp.status, headers: resp.headers });
+  }
+
+  async scheduled(controller, env = {}, ctx = {}) {
+    const w = new Writer();
+    w.str(controller.cron ?? "");
+    w.u64(controller.scheduledTime ?? 0);
+    const resp = await this.invoke("worker_scheduled", w.finish(), env);
+    if (resp.status >= 400) throw new Error(decoder.decode(resp.body));
   }
 }
 

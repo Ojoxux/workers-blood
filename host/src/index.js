@@ -2,14 +2,18 @@
 
 import { WorkerInstance } from "./instance.js";
 
-// Returns a Workers default export backed by the given WebAssembly.Module.
+// Returns a Workers default export backed by the given WebAssembly.Module. Only the handlers the
+// wasm module exports are present on the returned object.
 export function serve(module, options = {}) {
   const instance = new WorkerInstance(module, options);
-  return {
-    async fetch(request, env, ctx) {
-      return instance.fetch(request, env, ctx);
-    },
-  };
+  const worker = {};
+  if (instance.hasHandler("worker_fetch")) {
+    worker.fetch = (request, env, ctx) => instance.fetch(request, env, ctx);
+  }
+  if (instance.hasHandler("worker_scheduled")) {
+    worker.scheduled = (controller, env, ctx) => instance.scheduled(controller, env, ctx);
+  }
+  return worker;
 }
 
 export { WorkerInstance };
