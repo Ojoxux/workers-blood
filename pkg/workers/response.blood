@@ -1,0 +1,52 @@
+namespace workers;
+
+/// An HTTP response built in Blood and copied to the JS `Response` when the handler returns.
+pub struct Response {
+    pub status: u16
+    pub headers: Headers
+    pub body: Vec<u8>
+}
+
+pub fn Response.new(status: u16) -> Response {
+    Response { status: status, headers: Headers.new(), body: Vec.new() }
+}
+
+/// An empty response with the given status.
+pub fn Response.empty(status: u16) -> Response {
+    Response.new(status)
+}
+
+/// A `text/plain; charset=utf-8` response.
+pub fn Response.text(status: u16, body: str) -> Response {
+    let r = Response.new(status)
+    r.headers.set("content-type", "text/plain; charset=utf-8")
+    r.body = std.bytes.of_str(body)
+    r
+}
+
+/// A `text/html; charset=utf-8` response.
+pub fn Response.html(status: u16, body: str) -> Response {
+    let r = Response.new(status)
+    r.headers.set("content-type", "text/html; charset=utf-8")
+    r.body = std.bytes.of_str(body)
+    r
+}
+
+/// A `text/plain` response carrying an error message; used for unhandled handler failures.
+pub fn Response.error(status: u16, message: str) -> Response {
+    Response.text(status, message)
+}
+
+pub fn Response.encode(r: Response, mut w: Writer) {
+    w.put_u16(r.status)
+    r.headers.encode(mut w)
+    w.put_bytes(r.body)
+}
+
+pub fn Response.decode(data: [u8]) -> Response fails { Error } {
+    let r = Reader.new(data)
+    let status = r.get_u16()?
+    let headers = Headers.decode(mut r)?
+    let body = r.get_bytes()?
+    Response { status: status, headers: headers, body: body }
+}
