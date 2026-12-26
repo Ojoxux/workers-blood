@@ -19,6 +19,7 @@ import {
 export const BINDING_KV = 1;
 export const BINDING_R2 = 2;
 export const BINDING_D1 = 3;
+const HANDLE_D1_STMT = 10;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -36,6 +37,14 @@ const SUSPENDING = new Set([
   "wb_r2_put",
   "wb_r2_delete",
   "wb_r2_list",
+  "wb_d1_prepare",
+  "wb_d1_bind",
+  "wb_d1_all",
+  "wb_d1_run",
+  "wb_d1_first",
+  "wb_d1_raw",
+  "wb_d1_batch",
+  "wb_d1_exec",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -264,6 +273,80 @@ export class WorkerInstance {
           return replyOk(w.finish());
         });
       },
+      wb_d1_prepare: async (dbHandle, sqlPtr, sqlLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const db = this.binding(dbHandle, BINDING_D1);
+          const sql = decoder.decode(this.read(sqlPtr, sqlLen));
+          const handle = this.allocHandle(dbHandle >>> 16, { kind: HANDLE_D1_STMT, stmt: db.prepare(sql) });
+          const w = new Writer();
+          w.u32(handle);
+          return replyOk(w.finish());
+        });
+      },
+      wb_d1_bind: async (stmtHandle, paramsPtr, paramsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const stmt = this.statement(stmtHandle);
+          const values = decodeD1Params(this.read(paramsPtr, paramsLen));
+          const handle = this.allocHandle(stmtHandle >>> 16, { kind: HANDLE_D1_STMT, stmt: stmt.bind(...values) });
+          const w = new Writer();
+          w.u32(handle);
+          return replyOk(w.finish());
+        });
+      },
+      wb_d1_all: async (stmtHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const res = await this.statement(stmtHandle).all();
+          return replyOk(encodeD1Result(res));
+        });
+      },
+      wb_d1_run: async (stmtHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const res = await this.statement(stmtHandle).run();
+          return replyOk(encodeD1Result(res));
+        });
+      },
+      wb_d1_first: async (stmtHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const row = await this.statement(stmtHandle).first();
+          if (row == null) return replyNone();
+          const w = new Writer();
+          w.str(JSON.stringify(row));
+          return replyOk(w.finish());
+        });
+      },
+      wb_d1_raw: async (stmtHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const rows = await this.statement(stmtHandle).raw();
+          const w = new Writer();
+          w.str(JSON.stringify(rows));
+          return replyOk(w.finish());
+        });
+      },
+      wb_d1_batch: async (dbHandle, stmtsPtr, stmtsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const db = this.binding(dbHandle, BINDING_D1);
+          const r = new Reader(this.read(stmtsPtr, stmtsLen));
+          const count = r.u32();
+          const stmts = [];
+          for (let i = 0; i < count; i++) stmts.push(this.statement(r.u32()));
+          const results = await db.batch(stmts);
+          const w = new Writer();
+          w.u32(results.length);
+          for (const res of results) w.bytes(encodeD1Result(res));
+          return replyOk(w.finish());
+        });
+      },
+      wb_d1_exec: async (dbHandle, sqlPtr, sqlLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const db = this.binding(dbHandle, BINDING_D1);
+          const sql = decoder.decode(this.read(sqlPtr, sqlLen));
+          const res = await db.exec(sql);
+          const w = new Writer();
+          w.u64(res.count ?? 0);
+          w.f64(res.duration ?? 0);
+          return replyOk(w.finish());
+        });
+      },
     };
 
     const imports = { env: {} };
@@ -309,6 +392,12 @@ export class WorkerInstance {
     } catch (e) {
       return this.reply(outPtr, outCap, replyErr(errorMessage(e)));
     }
+  }
+
+  statement(handle) {
+    const h = this.lookupHandle(handle);
+    if (h.kind !== HANDLE_D1_STMT) throw new Error("not a D1 statement handle");
+    return h.stmt;
   }
 
   // Returns the binding behind `handle`, checking that it has the expected kind.
@@ -429,4 +518,28 @@ function decodeR2PutOptions(bytes) {
   if (Object.keys(httpMetadata).length > 0) opts.httpMetadata = httpMetadata;
   if (customMetadata !== "") opts.customMetadata = JSON.parse(customMetadata);
   return opts;
+}
+
+function encodeD1Result(res) {
+  const w = new Writer();
+  w.u8(res.success ? 1 : 0);
+  w.str(JSON.stringify(res.results ?? []));
+  w.str(JSON.stringify(res.meta ?? {}));
+  return w.finish();
+}
+
+function decodeD1Params(bytes) {
+  const r = new Reader(bytes);
+  const count = r.u32();
+  const values = [];
+  for (let i = 0; i < count; i++) {
+    const tag = r.u8();
+    if (tag === 0) values.push(null);
+    else if (tag === 1) values.push(Number(BigInt.asIntN(64, r.u64())));
+    else if (tag === 2) values.push(r.f64());
+    else if (tag === 3) values.push(r.str());
+    else if (tag === 4) values.push(r.blob());
+    else throw new Error(`unknown D1 parameter tag ${tag}`);
+  }
+  return values;
 }
