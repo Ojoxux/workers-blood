@@ -118,8 +118,36 @@ fn handle_d1(req: workers.Request, env: workers.Env) -> workers.Response needs {
     workers.Response.text(404, "unknown d1 route")
 }
 
+fn handle_queue(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let queue = env.queue("QUEUE")?
+    let path = req.path()
+    if path == "/queue/batch" {
+        let items: Vec<workers.QueueSendItem> = []
+        let a = workers.QueueSendItem.new(std.bytes.of_str("first"))
+        a.content_type = "text"
+        let b = workers.QueueSendItem.new(std.bytes.of_str("second"))
+        b.content_type = "text"
+        b.delay_seconds = 30
+        items.push(a)
+        items.push(b)
+        queue.send_batch(items)?
+        return workers.Response.text(202, "batched")
+    }
+    if req.method == "POST" {
+        let opts = workers.QueueSendOptions.new()
+        opts.content_type = "text"
+        opts.delay_seconds = 5
+        queue.send_with_options(std.bytes.of_str(req.text() ?? ""), opts)?
+        return workers.Response.text(202, "queued")
+    }
+    workers.Response.text(200, "queue route")
+}
+
 fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
     let path = req.path()
+    if path.starts_with("/queue") {
+        return handle_queue(req, env)?
+    }
     if path == "/kv" || path == "/kv/list" || path == "/kv/meta" {
         return handle_kv(req, env)?
     }
@@ -170,6 +198,27 @@ fn on_cron(ev: workers.ScheduledEvent, env: workers.Env) -> Result<(), workers.E
 @export("worker_scheduled")
 pub fn wb_scheduled(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
     workers.serve_scheduled(state, call, input, mut out) { ev, env => on_cron(ev, env) }
+}
+
+fn on_queue(batch: workers.QueueBatch, env: workers.Env) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        for m in batch.messages {
+            let text = m.text() ?? ""
+            if text == "retry-me" {
+                m.retry_with_delay(5)?
+            } else if text == "ignore-me" {
+                ()
+            } else {
+                m.ack()?
+            }
+        }
+        ()
+    }
+}
+
+@export("worker_queue")
+pub fn wb_queue(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_queue(state, call, input, mut out) { batch, env => on_queue(batch, env) }
 }
 
 pub fn main() {}

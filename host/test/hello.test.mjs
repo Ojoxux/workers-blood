@@ -185,7 +185,7 @@ test("serve() exposes fetch and scheduled handlers", () => {
   const worker = serve(module);
   assert.equal(typeof worker.fetch, "function");
   assert.equal(typeof worker.scheduled, "function");
-  assert.equal(typeof worker.queue, "undefined");
+  assert.equal(typeof worker.queue, "function");
 });
 
 test("scheduled handler receives cron and scheduled time", async () => {
@@ -201,4 +201,28 @@ test("scheduled handler failure rejects", async () => {
     () => worker.scheduled({ cron: "* * * * *", scheduledTime: 1 }, {}, {}),
     /CACHE/,
   );
+});
+
+import { FakeQueue, fakeBatch } from "./fake-queue.mjs";
+
+test("queue producer sends text and batches", async () => {
+  const inst = makeInstance();
+  const queue = new FakeQueue();
+  let r = await inst.fetch(new Request("https://example.com/queue", { method: "POST", body: "hello q" }), { QUEUE: queue });
+  assert.equal(r.status, 202);
+  r = await inst.fetch(new Request("https://example.com/queue/batch"), { QUEUE: queue });
+  assert.equal(await r.text(), "batched");
+  assert.deepEqual(queue.sent, [
+    { body: "hello q", contentType: "text", delaySeconds: 5 },
+    { body: "first", contentType: "text" },
+    { body: "second", contentType: "text", delaySeconds: 30 },
+  ]);
+});
+
+test("queue consumer acks, retries and leaves messages", async () => {
+  const worker = serve(module);
+  const { batch, state } = fakeBatch("my-queue", ["ok-1", "retry-me", "ignore-me", "ok-2"]);
+  await worker.queue(batch, {}, {});
+  assert.deepEqual(state.acked, ["msg-0", "msg-3"]);
+  assert.deepEqual(state.retried, [{ id: "msg-1", delay: 5 }]);
 });
