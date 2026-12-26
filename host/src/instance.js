@@ -22,6 +22,7 @@ export const BINDING_R2 = 2;
 export const BINDING_D1 = 3;
 export const BINDING_QUEUE = 4;
 const BINDING_DO = 5;
+const BINDING_SERVICE = 6;
 const HANDLE_D1_STMT = 10;
 const HANDLE_QUEUE_MSG = 11;
 const HANDLE_WS = 12;
@@ -67,6 +68,7 @@ const SUSPENDING = new Set([
   "wb_storage_delete_all",
   "wb_do_get",
   "wb_do_fetch",
+  "wb_service_fetch",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -620,6 +622,17 @@ export class WorkerInstance {
           const w = new Writer();
           w.u32(handle);
           return replyOk(w.finish());
+        });
+      },
+      wb_service_fetch: async (svcHandle, reqPtr, reqLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const svc = this.binding(svcHandle, BINDING_SERVICE);
+          const req = decodeRequest(this.read(reqPtr, reqLen));
+          const init = { method: req.method, headers: req.headers };
+          if (req.body.length > 0 && req.method !== "GET" && req.method !== "HEAD") init.body = req.body;
+          const resp = await svc.fetch(new Request(req.url, init));
+          const body = new Uint8Array(await resp.arrayBuffer());
+          return replyOk(encodeResponse({ status: resp.status, headers: resp.headers, body }));
         });
       },
       wb_do_fetch: async (stubHandle, reqPtr, reqLen, outPtr, outCap) => {

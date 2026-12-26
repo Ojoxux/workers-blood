@@ -58,6 +58,7 @@ pub extern service Host {
     fn storage_delete_all(state: u32, mut out: [u8]) -> u32 = "wb_storage_delete_all"
     fn do_get(ns: u32, name: [u8], mut out: [u8]) -> u32 = "wb_do_get"
     fn do_fetch(stub: u32, req: [u8], mut out: [u8]) -> u32 = "wb_do_fetch"
+    fn service_fetch(svc: u32, req: [u8], mut out: [u8]) -> u32 = "wb_service_fetch"
 }
 
 /// A parsed host reply envelope.

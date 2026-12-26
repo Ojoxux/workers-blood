@@ -1,0 +1,30 @@
+namespace workers;
+
+/// A Service binding (env.API), pointing at another Worker.
+pub struct Service {
+    handle: u32
+}
+
+/// Resolves the Service binding named `name`.
+pub fn Env.service(e: Env, name: str) -> Service needs { Host } fails { Error } {
+    let handle = e.binding(BINDING_SERVICE, name)
+    if handle == 0 {
+        fail Error.BindingMissing { name: name.clone() }
+    }
+    Service { handle: handle }
+}
+
+/// Sends `req` to the bound Worker.
+pub fn Service.fetch(s: Service, req: Request) -> Response needs { Host } fails { Error } {
+    let w = Writer.new()
+    req.encode(mut w)
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.service_fetch(s.handle, w.view(), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "service fetch returned no response" }
+    }
+    Response.decode(payload)?
+}
