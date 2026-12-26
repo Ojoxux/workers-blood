@@ -11,6 +11,7 @@ import {
   decodeRequest,
   encodeResponse,
   decodeResponse,
+  decodeHeaders,
   replyOk,
   replyNone,
   replyErr,
@@ -23,6 +24,7 @@ export const BINDING_QUEUE = 4;
 const HANDLE_D1_STMT = 10;
 const HANDLE_QUEUE_MSG = 11;
 const HANDLE_WS = 12;
+const HANDLE_STREAM = 13;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -50,11 +52,6 @@ const SUSPENDING = new Set([
   "wb_d1_exec",
   "wb_queue_send",
   "wb_queue_send_batch",
-  "wb_queue_ack",
-  "wb_queue_retry",
-  "wb_ws_accept",
-  "wb_ws_send",
-  "wb_ws_close",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -77,6 +74,8 @@ export class WorkerInstance {
     // Handles that outlive one invocation (WebSockets): the high bit is set and the low 31 bits
     // index this table.
     this.persistent = [];
+    this.headResolvers = new Map();
+    this.streamResponses = new Map();
     this.ex = null;
     this.state = 0n;
   }
@@ -391,13 +390,13 @@ export class WorkerInstance {
         });
       },
       wb_queue_ack: (msgHandle, outPtr, outCap) => {
-        return this.op(outPtr, outCap, async () => {
+        return this.syncOp(outPtr, outCap, () => {
           this.queueMessage(msgHandle).ack();
           return replyOk(new Uint8Array(0));
         });
       },
       wb_queue_retry: (msgHandle, delay, outPtr, outCap) => {
-        return this.op(outPtr, outCap, async () => {
+        return this.syncOp(outPtr, outCap, () => {
           const delaySeconds = Number(delay);
           const msg = this.queueMessage(msgHandle);
           if (delaySeconds > 0) msg.retry({ delaySeconds });
@@ -426,7 +425,7 @@ export class WorkerInstance {
         }
       },
       wb_ws_accept: (wsHandle, outPtr, outCap) => {
-        return this.op(outPtr, outCap, async () => {
+        return this.syncOp(outPtr, outCap, () => {
           const h = this.websocket(wsHandle);
           if (!h.accepted) {
             h.accepted = true;
@@ -442,7 +441,7 @@ export class WorkerInstance {
         });
       },
       wb_ws_send: (wsHandle, kind, dataPtr, dataLen, outPtr, outCap) => {
-        return this.op(outPtr, outCap, async () => {
+        return this.syncOp(outPtr, outCap, () => {
           const h = this.websocket(wsHandle);
           const data = this.read(dataPtr, dataLen);
           h.server.send(kind === 0 ? decoder.decode(data) : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
@@ -450,9 +449,46 @@ export class WorkerInstance {
         });
       },
       wb_ws_close: (wsHandle, code, reasonPtr, reasonLen, outPtr, outCap) => {
-        return this.op(outPtr, outCap, async () => {
+        return this.syncOp(outPtr, outCap, () => {
           const h = this.websocket(wsHandle);
           h.server.close(Number(code), decoder.decode(this.read(reasonPtr, reasonLen)));
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_stream_response: (call, status, headersPtr, headersLen, outPtr, outCap) => {
+        return this.syncOp(outPtr, outCap, () => {
+          const r = new Reader(this.read(headersPtr, headersLen));
+          const headers = decodeHeaders(r);
+          let controller;
+          const stream = new ReadableStream({
+            start(c) {
+              controller = c;
+            },
+          });
+          const handle = this.allocHandle(call, { kind: HANDLE_STREAM, controller, closed: false });
+          const response = new Response(stream, { status, headers });
+          this.streamResponses.set(call, response);
+          const resolve = this.headResolvers.get(call);
+          if (resolve) resolve(response);
+          const w = new Writer();
+          w.u32(handle);
+          return replyOk(w.finish());
+        });
+      },
+      wb_stream_write: (streamHandle, dataPtr, dataLen, outPtr, outCap) => {
+        return this.syncOp(outPtr, outCap, () => {
+          const h = this.stream(streamHandle);
+          if (!h.closed) h.controller.enqueue(this.read(dataPtr, dataLen));
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_stream_close: (streamHandle, outPtr, outCap) => {
+        return this.syncOp(outPtr, outCap, () => {
+          const h = this.stream(streamHandle);
+          if (!h.closed) {
+            h.closed = true;
+            h.controller.close();
+          }
           return replyOk(new Uint8Array(0));
         });
       },
@@ -514,6 +550,14 @@ export class WorkerInstance {
     const h = this.lookupHandle(handle);
     if (h.kind !== HANDLE_WS) throw new Error("not a websocket handle");
     return h;
+  }
+
+  syncOp(outPtr, outCap, fn) {
+    try {
+      return this.reply(outPtr, outCap, fn());
+    } catch (e) {
+      return this.reply(outPtr, outCap, replyErr(errorMessage(e)));
+    }
   }
 
   // Runs one host operation: an error thrown by the JS binding becomes an error reply.
@@ -582,7 +626,7 @@ export class WorkerInstance {
   // Runs one exported handler: calls `makeInput(call)` to encode the input (handles it allocates
   // belong to this call), copies it into wasm memory, awaits the promising export, drains the
   // reply with worker_out when it did not fit, and decodes the Response frame.
-  async invoke(name, env, ctx, makeInput, extraArgs = []) {
+  async invoke(name, env, ctx, makeInput, extraArgs = [], onCall = null) {
     this.start();
     const fn = this.handlers[name];
     if (!fn) throw new Error(`the wasm module does not export ${name}`);
@@ -591,6 +635,7 @@ export class WorkerInstance {
     const call = this.nextCall;
     this.nextCall = (this.nextCall + 1) & 0xffff;
     if (this.nextCall === 0) this.nextCall = 1;
+    if (onCall) onCall(call);
     const input = makeInput(call);
     const inPtr = this.alloc(input);
     let outCap = INITIAL_OUT;
@@ -603,12 +648,38 @@ export class WorkerInstance {
         outPtr = this.alloc(new Uint8Array(outCap));
         needed = Number(this.ex.worker_out(this.state, outPtr, outCap));
       }
+      const streamed = this.streamResponses.get(call);
+      if (streamed) return streamed;
       return decodeResponse(this.read(outPtr, needed));
     } finally {
       this.free(inPtr, input.length);
       this.free(outPtr, outCap);
-      this.calls.delete(call);
+      this.finishCall(call);
     }
+  }
+
+  // Drops the call's handle table and closes any stream the handler left open.
+  finishCall(call) {
+    const table = this.calls.get(call);
+    if (table) {
+      for (const h of table) {
+        if (h && h.kind === HANDLE_STREAM && !h.closed) {
+          h.closed = true;
+          try {
+            h.controller.close();
+          } catch {}
+        }
+      }
+    }
+    this.calls.delete(call);
+    this.headResolvers.delete(call);
+    this.streamResponses.delete(call);
+  }
+
+  stream(handle) {
+    const h = this.lookupHandle(handle);
+    if (h.kind !== HANDLE_STREAM) throw new Error("not a stream handle");
+    return h;
   }
 
   // --- handlers -------------------------------------------------------------
@@ -631,7 +702,25 @@ export class WorkerInstance {
       body,
       ws: wsHandle,
     });
-    const resp = await this.invoke("worker_fetch", env, ctx, () => input);
+    let resolveHead;
+    const headPromise = new Promise((r) => {
+      resolveHead = r;
+    });
+    const run = this.invoke("worker_fetch", env, ctx, () => input, [], (call) => {
+      this.headResolvers.set(call, resolveHead);
+    });
+    const first = await Promise.race([
+      run.then((resp) => ({ resp })),
+      headPromise.then((streamed) => ({ streamed })),
+    ]);
+    if (first.streamed) {
+      // A streamed response was handed out while the handler keeps running.
+      if (wsHandle !== 0) this.releasePersistent(wsHandle);
+      const done = run.catch((e) => console.error("streaming handler failed:", errorMessage(e)));
+      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(done);
+      return first.streamed;
+    }
+    const resp = first.resp;
     if (resp.status === 101) {
       if (wsHandle === 0 || !this.websocket(wsHandle).accepted) {
         throw new Error("the handler returned 101 without accepting a WebSocket");

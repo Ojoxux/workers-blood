@@ -43,6 +43,9 @@ pub extern service Host {
     fn ws_accept(ws: u32, mut out: [u8]) -> u32 = "wb_ws_accept"
     fn ws_send(ws: u32, kind: u8, data: [u8], mut out: [u8]) -> u32 = "wb_ws_send"
     fn ws_close(ws: u32, code: u16, reason: [u8], mut out: [u8]) -> u32 = "wb_ws_close"
+    fn stream_response(call: u32, status: u16, headers: [u8], mut out: [u8]) -> u32 = "wb_stream_response"
+    fn stream_write(stream: u32, data: [u8], mut out: [u8]) -> u32 = "wb_stream_write"
+    fn stream_close(stream: u32, mut out: [u8]) -> u32 = "wb_stream_close"
 }
 
 /// A parsed host reply envelope.
