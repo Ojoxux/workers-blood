@@ -117,6 +117,13 @@ export default serve(wasm);
 - Streaming request bodies (opt-in): `serve(wasm, { streamRequestBody: true })` (or the same option to
   `durableObject`) makes the host skip buffering; the handler reads chunks with
   `req.body_stream()` and `Stream.read()` / `read_text()` (while `req.body` stays empty).
+- AI: `env.ai(name).run(model, inputs_json)` / `run_with_options`.
+- Vectorize: `env.vectorize(name)` with `query`, `insert`, `upsert`, `delete_by_ids`, `get_by_ids`
+  (JSON in and out).
+- Workflows: `env.workflow(name)` with `create(params_json)` and `get(id)`.
+- Hyperdrive: `env.connection_string(name)`.
+- Email: `env.email(name).send(message_json)`.
+- Fetcher bindings (Static Assets `ASSETS`, Browser Rendering, ...): `env.fetcher(name).fetch(req)`.
 - RPC: `rpcEntrypoint(wasm, { baseClass: WorkerEntrypoint, methods: [...] })` exposes
   `worker_rpc` as a WorkerEntrypoint; `durableObject(wasm, { methods: [...] })` exposes
   `worker_do_rpc` as DO RPC methods. Blood calls them with `service.rpc(method, args_json)` and
@@ -128,5 +135,4 @@ export default serve(wasm);
 
 ## Known limitations
 
-- Specialized bindings (AI, Vectorize, Hyperdrive, ...) are not wrapped yet.
 - Blood alpha workarounds live in `docs/blood-issues.md`.

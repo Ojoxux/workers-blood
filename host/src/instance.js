@@ -23,6 +23,12 @@ export const BINDING_D1 = 3;
 export const BINDING_QUEUE = 4;
 const BINDING_DO = 5;
 const BINDING_SERVICE = 6;
+const BINDING_AI = 7;
+const BINDING_VECTORIZE = 8;
+const BINDING_WORKFLOW = 9;
+const BINDING_HYPERDRIVE = 10;
+const BINDING_EMAIL = 11;
+const BINDING_FETCHER = 12;
 const HANDLE_D1_STMT = 10;
 const HANDLE_QUEUE_MSG = 11;
 const HANDLE_WS = 12;
@@ -78,6 +84,17 @@ const SUSPENDING = new Set([
   "wb_do_get_websockets",
   "wb_service_rpc",
   "wb_do_rpc",
+  "wb_ai_run",
+  "wb_vectorize_query",
+  "wb_vectorize_insert",
+  "wb_vectorize_upsert",
+  "wb_vectorize_delete_by_ids",
+  "wb_vectorize_get_by_ids",
+  "wb_workflow_create",
+  "wb_workflow_get",
+  "wb_hyperdrive_connection",
+  "wb_email_send",
+  "wb_fetcher_fetch",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -711,6 +728,93 @@ export class WorkerInstance {
           return replyOk(w.finish());
         });
       },
+      wb_ai_run: async (handle, modelPtr, modelLen, inputsPtr, inputsLen, optsPtr, optsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const ai = this.binding(handle, BINDING_AI);
+          const model = decoder.decode(this.read(modelPtr, modelLen));
+          const inputs = JSON.parse(decoder.decode(this.read(inputsPtr, inputsLen)));
+          const optsText = decoder.decode(this.read(optsPtr, optsLen));
+          const result = optsText === ""
+            ? await ai.run(model, inputs)
+            : await ai.run(model, inputs, JSON.parse(optsText));
+          return jsonReply(result);
+        });
+      },
+      wb_vectorize_query: async (handle, vecPtr, vecLen, optsPtr, optsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const index = this.binding(handle, BINDING_VECTORIZE);
+          const vector = JSON.parse(decoder.decode(this.read(vecPtr, vecLen)));
+          const optsText = decoder.decode(this.read(optsPtr, optsLen));
+          return jsonReply(await index.query(vector, optsText === "" ? {} : JSON.parse(optsText)));
+        });
+      },
+      wb_vectorize_insert: async (handle, vecPtr, vecLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const index = this.binding(handle, BINDING_VECTORIZE);
+          return jsonReply(await index.insert(JSON.parse(decoder.decode(this.read(vecPtr, vecLen)))));
+        });
+      },
+      wb_vectorize_upsert: async (handle, vecPtr, vecLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const index = this.binding(handle, BINDING_VECTORIZE);
+          return jsonReply(await index.upsert(JSON.parse(decoder.decode(this.read(vecPtr, vecLen)))));
+        });
+      },
+      wb_vectorize_delete_by_ids: async (handle, idsPtr, idsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const index = this.binding(handle, BINDING_VECTORIZE);
+          return jsonReply(await index.deleteByIds(JSON.parse(decoder.decode(this.read(idsPtr, idsLen)))));
+        });
+      },
+      wb_vectorize_get_by_ids: async (handle, idsPtr, idsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const index = this.binding(handle, BINDING_VECTORIZE);
+          return jsonReply(await index.getByIds(JSON.parse(decoder.decode(this.read(idsPtr, idsLen)))));
+        });
+      },
+      wb_workflow_create: async (handle, paramsPtr, paramsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const wf = this.binding(handle, BINDING_WORKFLOW);
+          const text = decoder.decode(this.read(paramsPtr, paramsLen));
+          const inst = text === "" ? await wf.create() : await wf.create(JSON.parse(text));
+          return jsonReply({ id: inst?.id ?? null });
+        });
+      },
+      wb_workflow_get: async (handle, idPtr, idLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const wf = this.binding(handle, BINDING_WORKFLOW);
+          const id = decoder.decode(this.read(idPtr, idLen));
+          const inst = await wf.get(id);
+          const status = typeof inst?.status === "function" ? await inst.status() : null;
+          return jsonReply({ id: inst?.id ?? id, status });
+        });
+      },
+      wb_hyperdrive_connection: async (handle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const hd = this.binding(handle, BINDING_HYPERDRIVE);
+          const w = new Writer();
+          w.str(String(hd.connectionString ?? ""));
+          return replyOk(w.finish());
+        });
+      },
+      wb_email_send: async (handle, msgPtr, msgLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const email = this.binding(handle, BINDING_EMAIL);
+          const message = JSON.parse(decoder.decode(this.read(msgPtr, msgLen)));
+          return jsonReply(await email.send(message));
+        });
+      },
+      wb_fetcher_fetch: async (handle, reqPtr, reqLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const fetcher = this.binding(handle, BINDING_FETCHER);
+          const req = decodeRequest(this.read(reqPtr, reqLen));
+          const init = { method: req.method, headers: req.headers };
+          if (req.body.length > 0 && req.method !== "GET" && req.method !== "HEAD") init.body = req.body;
+          const resp = await fetcher.fetch(new Request(req.url, init));
+          const body = new Uint8Array(await resp.arrayBuffer());
+          return replyOk(encodeResponse({ status: resp.status, headers: resp.headers, body }));
+        });
+      },
       wb_service_fetch: async (svcHandle, reqPtr, reqLen, outPtr, outCap) => {
         return this.op(outPtr, outCap, async () => {
           const svc = this.binding(svcHandle, BINDING_SERVICE);
@@ -1314,4 +1418,11 @@ function queueMessageArgs(body, contentType, delaySeconds) {
   const opts = { contentType: type };
   if (delaySeconds > 0) opts.delaySeconds = delaySeconds;
   return [value, opts];
+}
+
+// Encodes a JSON-serializable binding result as an ok reply.
+function jsonReply(result) {
+  const w = new Writer();
+  w.str(JSON.stringify(result === undefined ? null : result));
+  return replyOk(w.finish());
 }

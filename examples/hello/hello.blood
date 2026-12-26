@@ -244,6 +244,9 @@ fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { wo
     if path == "/body" {
         return handle_body(req, env)?
     }
+    if path == "/ai" || path.starts_with("/vectorize") || path.starts_with("/workflow") || path == "/hyperdrive" || path == "/email" || path == "/assets" {
+        return handle_bindings(req, env)?
+    }
     if path.starts_with("/queue") {
         return handle_queue(req, env)?
     }
@@ -354,3 +357,52 @@ pub fn wb_ws_close(state: u64, call: u32, ws: u32, input: [u8], mut out: [u8]) -
 }
 
 pub fn main() {}
+
+fn handle_bindings(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let path = req.path()
+    if path == "/ai" {
+        let ai = env.ai("AI")?
+        let prompt = req.query("prompt") ?? "hi"
+        let result = ai.run("@cf/test/model", "{\"prompt\":\"$prompt\"}")?
+        return workers.Response.text(200, result)
+    }
+    if path == "/vectorize/query" {
+        let v = env.vectorize("VECTORIZE")?
+        return workers.Response.text(200, v.query("[0.1,0.2]", "{\"topK\":2}")?)
+    }
+    if path == "/vectorize/upsert" {
+        let v = env.vectorize("VECTORIZE")?
+        return workers.Response.text(200, v.upsert("[{\"id\":\"a\",\"values\":[0.1,0.2]}]")?)
+    }
+    if path == "/vectorize/delete" {
+        let v = env.vectorize("VECTORIZE")?
+        return workers.Response.text(200, v.delete_by_ids("[\"a\"]")?)
+    }
+    if path == "/vectorize/get" {
+        let v = env.vectorize("VECTORIZE")?
+        return workers.Response.text(200, v.get_by_ids("[\"a\"]")?)
+    }
+    if path == "/workflow/create" {
+        let wf = env.workflow("WORKFLOW")?
+        return workers.Response.text(200, wf.create("{\"x\":1}")?)
+    }
+    if path == "/workflow/get" {
+        let wf = env.workflow("WORKFLOW")?
+        return workers.Response.text(200, wf.get(req.query("id") ?? "")?)
+    }
+    if path == "/hyperdrive" {
+        return workers.Response.text(200, env.connection_string("HYPERDRIVE")?)
+    }
+    if path == "/email" {
+        let email = env.email("EMAIL")?
+        return workers.Response.text(200, email.send("{\"from\":\"a@example.com\",\"to\":\"b@example.com\",\"subject\":\"hi\",\"text\":\"body\"}")?)
+    }
+    if path == "/assets" {
+        let f = env.fetcher("ASSETS")?
+        let inner = workers.Request.new("GET", "https://assets.local/index.html")
+        let resp = f.fetch(inner)?
+        let text = std.text.from_utf8(resp.body) ?? ""
+        return workers.Response.text(200, "asset:${resp.status}:$text")
+    }
+    workers.Response.text(404, "unknown bindings route")
+}

@@ -67,6 +67,17 @@ pub extern service Host {
     fn do_get_websockets(state: u32, mut out: [u8]) -> u32 = "wb_do_get_websockets"
     fn service_rpc(svc: u32, method: [u8], args_json: [u8], mut out: [u8]) -> u32 = "wb_service_rpc"
     fn do_rpc(stub: u32, method: [u8], args_json: [u8], mut out: [u8]) -> u32 = "wb_do_rpc"
+    fn ai_run(handle: u32, model: [u8], inputs_json: [u8], opts_json: [u8], mut out: [u8]) -> u32 = "wb_ai_run"
+    fn vectorize_query(handle: u32, vector_json: [u8], opts_json: [u8], mut out: [u8]) -> u32 = "wb_vectorize_query"
+    fn vectorize_insert(handle: u32, vectors_json: [u8], mut out: [u8]) -> u32 = "wb_vectorize_insert"
+    fn vectorize_upsert(handle: u32, vectors_json: [u8], mut out: [u8]) -> u32 = "wb_vectorize_upsert"
+    fn vectorize_delete_by_ids(handle: u32, ids_json: [u8], mut out: [u8]) -> u32 = "wb_vectorize_delete_by_ids"
+    fn vectorize_get_by_ids(handle: u32, ids_json: [u8], mut out: [u8]) -> u32 = "wb_vectorize_get_by_ids"
+    fn workflow_create(handle: u32, params_json: [u8], mut out: [u8]) -> u32 = "wb_workflow_create"
+    fn workflow_get(handle: u32, id: [u8], mut out: [u8]) -> u32 = "wb_workflow_get"
+    fn hyperdrive_connection(handle: u32, mut out: [u8]) -> u32 = "wb_hyperdrive_connection"
+    fn email_send(handle: u32, message_json: [u8], mut out: [u8]) -> u32 = "wb_email_send"
+    fn fetcher_fetch(handle: u32, req: [u8], mut out: [u8]) -> u32 = "wb_fetcher_fetch"
 }
 
 /// A parsed host reply envelope.

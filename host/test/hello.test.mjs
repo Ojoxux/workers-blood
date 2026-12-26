@@ -385,3 +385,43 @@ test("request bodies are buffered by default and streamed with streamRequestBody
   r = await streamed.fetch(new Request("https://example.com/body", { method: "POST", body, duplex: "half" }), {});
   assert.equal(await r.text(), "streamed:2:part-1 part-2");
 });
+
+test("specialized bindings: AI, Vectorize, Workflows, Hyperdrive, Email, Fetcher", async () => {
+  const inst = makeInstance();
+  const env = {
+    AI: { run: async (model, inputs, opts) => ({ model, inputs, opts: opts ?? null }) },
+    VECTORIZE: {
+      query: async (vector, opts) => ({ vector, opts }),
+      upsert: async (vs) => ({ upserted: vs.length }),
+      deleteByIds: async (ids) => ({ deleted: ids }),
+      getByIds: async (ids) => ids.map((id) => ({ id, values: [0.1, 0.2] })),
+    },
+    WORKFLOW: {
+      create: async (params) => ({ id: "wf-1", params }),
+      get: async (id) => ({ id, status: async () => "running" }),
+    },
+    HYPERDRIVE: { connectionString: "postgres://user@host/db" },
+    EMAIL: { send: async (msg) => ({ messageId: "msg-1", subject: msg.subject }) },
+    ASSETS: { fetch: async (req) => new Response(`index of ${req.url}`, { status: 200 }) },
+  };
+  let r = await inst.fetch(new Request("https://example.com/ai?prompt=hello"), env);
+  assert.deepEqual(JSON.parse(await r.text()), { model: "@cf/test/model", inputs: { prompt: "hello" }, opts: null });
+  r = await inst.fetch(new Request("https://example.com/vectorize/query"), env);
+  assert.deepEqual(JSON.parse(await r.text()), { vector: [0.1, 0.2], opts: { topK: 2 } });
+  r = await inst.fetch(new Request("https://example.com/vectorize/upsert"), env);
+  assert.deepEqual(JSON.parse(await r.text()), { upserted: 1 });
+  r = await inst.fetch(new Request("https://example.com/vectorize/delete"), env);
+  assert.deepEqual(JSON.parse(await r.text()), { deleted: ["a"] });
+  r = await inst.fetch(new Request("https://example.com/vectorize/get"), env);
+  assert.deepEqual(JSON.parse(await r.text()), [{ id: "a", values: [0.1, 0.2] }]);
+  r = await inst.fetch(new Request("https://example.com/workflow/create"), env);
+  assert.deepEqual(JSON.parse(await r.text()), { id: "wf-1" });
+  r = await inst.fetch(new Request("https://example.com/workflow/get?id=wf-1"), env);
+  assert.deepEqual(JSON.parse(await r.text()), { id: "wf-1", status: "running" });
+  r = await inst.fetch(new Request("https://example.com/hyperdrive"), env);
+  assert.equal(await r.text(), "postgres://user@host/db");
+  r = await inst.fetch(new Request("https://example.com/email"), env);
+  assert.deepEqual(JSON.parse(await r.text()), { messageId: "msg-1", subject: "hi" });
+  r = await inst.fetch(new Request("https://example.com/assets"), env);
+  assert.equal(await r.text(), "asset:200:index of https://assets.local/index.html");
+});
