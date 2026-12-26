@@ -3,3 +3,4 @@ node_modules/
 src/worker.wasm
 .direnv/
 .blood/
+examples/*/worker.wasm
