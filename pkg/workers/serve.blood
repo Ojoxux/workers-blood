@@ -44,12 +44,13 @@ fn store_reply(handle: u64, move reply: Vec<u8>, mut out: [u8]) -> u32 {
 @inline
 pub fn serve_fetch(
     state: u64,
+    call: u32,
     input: [u8],
     mut out: [u8],
     handler: (Request, Env) -> Result<Response, Error>,
 ) -> u32 needs { Host } {
     let resp = match try Request.decode(input) {
-        .Ok(req) => match handler(req, Env.new()) {
+        .Ok(req) => match handler(req, Env.new(call)) {
             .Ok(r) => r
             .Err(e) => Response.error(500, e.message())
         }

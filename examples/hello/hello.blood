@@ -22,8 +22,8 @@ pub fn wb_close(handle: u64) { workers.close(handle) }
 pub fn wb_out(handle: u64, mut out: [u8]) -> u32 { workers.out(handle, mut out) }
 
 @export("worker_fetch")
-pub fn wb_fetch(state: u64, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
-    workers.serve_fetch(state, input, mut out) { req, env => try handle(req, env) }
+pub fn wb_fetch(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_fetch(state, call, input, mut out) { req, env => try handle(req, env) }
 }
 
 pub fn main() {}

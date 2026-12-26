@@ -36,9 +36,8 @@ export class WorkerInstance {
     this.module = module;
     this.fetchImpl = options.fetch ?? ((...args) => globalThis.fetch(...args));
     this.env = {};
-    this.handles = new Map();
-    this.bindingIds = new Map();
-    this.nextHandle = 1;
+    this.calls = new Map();
+    this.nextCall = 1;
     this.pending = [];
     this.ex = null;
     this.state = 0n;
@@ -109,9 +108,11 @@ export class WorkerInstance {
         if (typeof value !== "string") return this.reply(outPtr, outCap, replyNone());
         return this.reply(outPtr, outCap, replyOk(encoder.encode(value)));
       },
-      wb_env_get: (kind, namePtr, nameLen) => {
+      wb_env_get: (call, kind, namePtr, nameLen) => {
         const name = decoder.decode(this.read(namePtr, nameLen));
-        return this.bindingHandle(kind, name);
+        const value = this.env[name];
+        if (value == null) return 0;
+        return this.allocHandle(call, { kind, name, value });
       },
     };
 
@@ -129,15 +130,26 @@ export class WorkerInstance {
     return imports;
   }
 
-  bindingHandle(kind, name) {
-    const key = `${kind}:${name}`;
-    const cached = this.bindingIds.get(key);
-    if (cached !== undefined) return cached;
-    if (this.env[name] == null) return 0;
-    const id = this.nextHandle++;
-    this.bindingIds.set(key, id);
-    this.handles.set(id, { kind, name });
-    return id;
+  // Handles are scoped to one invocation: the high 16 bits hold the call id and the low 16 bits
+  // index that call's table. The table is dropped when the invocation ends.
+  allocHandle(call, value) {
+    let table = this.calls.get(call);
+    if (!table) {
+      table = [];
+      this.calls.set(call, table);
+    }
+    const idx = table.length;
+    if (idx >= 0x10000) throw new Error("too many handles in one invocation");
+    table.push(value);
+    return (((call & 0xffff) << 16) | idx) >>> 0;
+  }
+
+  lookupHandle(handle) {
+    const call = handle >>> 16;
+    const table = this.calls.get(call);
+    const value = table?.[handle & 0xffff];
+    if (value === undefined) throw new Error(`stale or unknown host handle `);
+    return value;
   }
 
   // --- lifecycle ------------------------------------------------------------
@@ -177,8 +189,11 @@ export class WorkerInstance {
     const inPtr = this.alloc(encoded);
     let outCap = INITIAL_OUT;
     let outPtr = this.alloc(new Uint8Array(outCap));
+    const call = this.nextCall;
+    this.nextCall = (this.nextCall + 1) & 0xffff;
+    if (this.nextCall === 0) this.nextCall = 1;
     try {
-      let needed = Number(await this.callFetch(this.state, inPtr, encoded.length, outPtr, outCap));
+      let needed = Number(await this.callFetch(this.state, call, inPtr, encoded.length, outPtr, outCap));
       if (needed > outCap) {
         this.free(outPtr, outCap);
         outCap = needed;
@@ -192,6 +207,7 @@ export class WorkerInstance {
     } finally {
       this.free(inPtr, encoded.length);
       this.free(outPtr, outCap);
+      this.calls.delete(call);
     }
   }
 }

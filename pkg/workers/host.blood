@@ -16,7 +16,7 @@ pub extern service Host {
     fn drain(mut out: [u8]) -> u32 = "wb_drain"
     fn fetch(req: [u8], mut out: [u8]) -> u32 = "wb_fetch"
     fn var_get(name: [u8], mut out: [u8]) -> u32 = "wb_var_get"
-    fn env_get(kind: u32, name: [u8]) -> u32 = "wb_env_get"
+    fn env_get(call: u32, kind: u32, name: [u8]) -> u32 = "wb_env_get"
 }
 
 /// A parsed host reply envelope.
@@ -80,6 +80,6 @@ pub fn host_var_get(name: str) -> Vec<u8> needs { Host } {
 }
 
 /// Calls `wb_env_get` for a binding of `kind` and returns its handle, or 0 when missing.
-pub fn host_env_get(kind: u32, name: str) -> u32 needs { Host } {
-    Host.env_get(kind, std.bytes.of_str(name))
+pub fn host_env_get(call: u32, kind: u32, name: str) -> u32 needs { Host } {
+    Host.env_get(call, kind, std.bytes.of_str(name))
 }
