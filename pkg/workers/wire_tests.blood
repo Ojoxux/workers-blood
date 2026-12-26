@@ -31,3 +31,14 @@ test "reader rejects invalid utf-8" {
     let r = Reader.new(w.finish())
     assert (try r.get_str()).is_err()
 }
+
+test "writer and reader round-trip u64 and bool" {
+    let w = Writer.new()
+    w.put_u64(0x0102030405060708)
+    w.put_bool(true)
+    w.put_bool(false)
+    let r = Reader.new(w.finish())
+    assert r.get_u64()? == 0x0102030405060708
+    assert r.get_bool()? == true
+    assert r.get_bool()? == false
+}

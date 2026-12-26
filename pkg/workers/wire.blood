@@ -97,3 +97,24 @@ pub fn Reader.get_str(mut r: Reader) -> str fails { Error } {
         _ => fail Error.BadWire { message: "invalid utf-8 string" }
     }
 }
+
+pub fn Writer.put_u64(mut w: Writer, v: u64) {
+    w.bytes.push_u64_le(v)
+}
+
+pub fn Reader.get_u64(mut r: Reader) -> u64 fails { Error } {
+    let s = r.take(8)?
+    let out = 0u64
+    for i in 0u64..8u64 {
+        out |= s[i].to_u64() << (i * 8)
+    }
+    out
+}
+
+pub fn Writer.put_bool(mut w: Writer, v: bool) {
+    w.put_u8(if v { 1 } else { 0 })
+}
+
+pub fn Reader.get_bool(mut r: Reader) -> bool fails { Error } {
+    r.get_u8()? != 0
+}
