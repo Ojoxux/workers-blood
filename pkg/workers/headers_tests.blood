@@ -1,0 +1,40 @@
+namespace workers;
+
+test "headers keep order and allow duplicates" {
+    let h = Headers.new()
+    h.add("Set-Cookie", "a=1")
+    h.add("set-cookie", "b=2")
+    assert h.len() == 2
+    assert (h.get("SET-COOKIE") ?? "") == "a=1"
+}
+
+test "headers set replaces existing lines" {
+    let h = Headers.new()
+    h.add("X-Test", "1")
+    h.add("x-test", "2")
+    h.set("X-TEST", "3")
+    assert h.len() == 1
+    assert (h.get("x-test") ?? "") == "3"
+}
+
+test "headers remove ignores case" {
+    let h = Headers.new()
+    h.add("Content-Type", "text/plain")
+    h.add("X-Other", "v")
+    h.remove("content-type")
+    assert h.get("content-type").is_none()
+    assert (h.get("x-other") ?? "") == "v"
+}
+
+test "headers round-trip through the wire format" {
+    let h = Headers.new()
+    h.add("Content-Type", "application/json")
+    h.add("X-Multi", "a")
+    h.add("X-Multi", "b")
+    let w = Writer.new()
+    h.encode(mut w)
+    let r = Reader.new(w.finish())
+    let back = Headers.decode(mut r)?
+    assert back.len() == 3
+    assert (back.get("content-type") ?? "") == "application/json"
+}
