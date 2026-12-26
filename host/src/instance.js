@@ -31,6 +31,11 @@ const SUSPENDING = new Set([
   "wb_kv_put",
   "wb_kv_delete",
   "wb_kv_list",
+  "wb_r2_get",
+  "wb_r2_head",
+  "wb_r2_put",
+  "wb_r2_delete",
+  "wb_r2_list",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -187,6 +192,78 @@ export class WorkerInstance {
           return replyOk(w.finish());
         });
       },
+      wb_r2_get: async (handle, keyPtr, keyLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const bucket = this.binding(handle, BINDING_R2);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const obj = await bucket.get(key);
+          if (obj == null) return replyNone();
+          const body = new Uint8Array(await obj.arrayBuffer());
+          const w = new Writer();
+          writeR2Object(w, obj);
+          w.blob(body);
+          return replyOk(w.finish());
+        });
+      },
+      wb_r2_head: async (handle, keyPtr, keyLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const bucket = this.binding(handle, BINDING_R2);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const obj = await bucket.head(key);
+          if (obj == null) return replyNone();
+          const w = new Writer();
+          writeR2Object(w, obj);
+          return replyOk(w.finish());
+        });
+      },
+      wb_r2_put: async (handle, keyPtr, keyLen, valPtr, valLen, optsPtr, optsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const bucket = this.binding(handle, BINDING_R2);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const value = this.read(valPtr, valLen);
+          const opts = decodeR2PutOptions(this.read(optsPtr, optsLen));
+          const obj = await bucket.put(key, value, opts);
+          const w = new Writer();
+          writeR2Object(w, obj);
+          return replyOk(w.finish());
+        });
+      },
+      wb_r2_delete: async (handle, keyPtr, keyLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const bucket = this.binding(handle, BINDING_R2);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          await bucket.delete(key);
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_r2_list: async (handle, optsPtr, optsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const bucket = this.binding(handle, BINDING_R2);
+          const r = new Reader(this.read(optsPtr, optsLen));
+          const prefix = r.str();
+          const limit = r.u32();
+          const cursor = r.str();
+          const delimiter = r.str();
+          const includeMetadata = r.u8() !== 0;
+          const query = {};
+          if (prefix) query.prefix = prefix;
+          if (limit) query.limit = limit;
+          if (cursor) query.cursor = cursor;
+          if (delimiter) query.delimiter = delimiter;
+          if (includeMetadata) query.include = ["httpMetadata", "customMetadata"];
+          const res = await bucket.list(query);
+          const w = new Writer();
+          const objects = res.objects ?? [];
+          w.u32(objects.length);
+          for (const obj of objects) writeR2Object(w, obj);
+          w.u8(res.truncated ? 1 : 0);
+          w.str(res.cursor ?? "");
+          const prefixes = res.delimitedPrefixes ?? [];
+          w.u32(prefixes.length);
+          for (const p of prefixes) w.str(p);
+          return replyOk(w.finish());
+        });
+      },
     };
 
     const imports = { env: {} };
@@ -322,5 +399,34 @@ function decodeKvPutOptions(bytes) {
   if (expiration > 0) opts.expiration = expiration;
   if (expirationTtl > 0) opts.expirationTtl = expirationTtl;
   if (metadata !== "") opts.metadata = JSON.parse(metadata);
+  return opts;
+}
+
+function writeR2Object(w, obj) {
+  w.str(obj.key ?? "");
+  w.u64(obj.size ?? 0);
+  w.str(obj.etag ?? "");
+  w.u64(obj.uploaded instanceof Date ? obj.uploaded.getTime() : 0);
+  w.str(obj.httpMetadata ? JSON.stringify(obj.httpMetadata) : "");
+  w.str(obj.customMetadata ? JSON.stringify(obj.customMetadata) : "");
+}
+
+function decodeR2PutOptions(bytes) {
+  const r = new Reader(bytes);
+  const httpMetadata = {};
+  const contentType = r.str();
+  const cacheControl = r.str();
+  const contentDisposition = r.str();
+  const contentEncoding = r.str();
+  const contentLanguage = r.str();
+  if (contentType) httpMetadata.contentType = contentType;
+  if (cacheControl) httpMetadata.cacheControl = cacheControl;
+  if (contentDisposition) httpMetadata.contentDisposition = contentDisposition;
+  if (contentEncoding) httpMetadata.contentEncoding = contentEncoding;
+  if (contentLanguage) httpMetadata.contentLanguage = contentLanguage;
+  const customMetadata = r.str();
+  const opts = {};
+  if (Object.keys(httpMetadata).length > 0) opts.httpMetadata = httpMetadata;
+  if (customMetadata !== "") opts.customMetadata = JSON.parse(customMetadata);
   return opts;
 }
