@@ -27,6 +27,14 @@ pub extern service Host {
     fn r2_put(handle: u32, key: [u8], value: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_r2_put"
     fn r2_delete(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_r2_delete"
     fn r2_list(handle: u32, opts: [u8], mut out: [u8]) -> u32 = "wb_r2_list"
+    fn d1_prepare(handle: u32, sql: [u8], mut out: [u8]) -> u32 = "wb_d1_prepare"
+    fn d1_bind(stmt: u32, params: [u8], mut out: [u8]) -> u32 = "wb_d1_bind"
+    fn d1_all(stmt: u32, mut out: [u8]) -> u32 = "wb_d1_all"
+    fn d1_run(stmt: u32, mut out: [u8]) -> u32 = "wb_d1_run"
+    fn d1_first(stmt: u32, mut out: [u8]) -> u32 = "wb_d1_first"
+    fn d1_raw(stmt: u32, mut out: [u8]) -> u32 = "wb_d1_raw"
+    fn d1_batch(handle: u32, stmts: [u8], mut out: [u8]) -> u32 = "wb_d1_batch"
+    fn d1_exec(handle: u32, sql: [u8], mut out: [u8]) -> u32 = "wb_d1_exec"
 }
 
 /// A parsed host reply envelope.

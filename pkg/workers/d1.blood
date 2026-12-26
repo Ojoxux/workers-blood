@@ -1,0 +1,218 @@
+namespace workers;
+
+/// A D1 database binding.
+pub struct D1Database {
+    handle: u32
+}
+
+/// A prepared statement, possibly with bound parameters.
+pub struct D1Statement {
+    handle: u32
+}
+
+/// A value bound to a statement parameter.
+pub enum D1Value {
+    Null
+    Int { value: i64 }
+    Real { value: f64 }
+    Text { value: str }
+    Blob { value: Vec<u8> }
+}
+
+pub fn D1Value.null() -> D1Value {
+    D1Value.Null
+}
+
+pub fn D1Value.int(value: i64) -> D1Value {
+    D1Value.Int { value: value }
+}
+
+pub fn D1Value.real(value: f64) -> D1Value {
+    D1Value.Real { value: value }
+}
+
+pub fn D1Value.text(value: str) -> D1Value {
+    D1Value.Text { value: value.clone() }
+}
+
+pub fn D1Value.blob(value: [u8]) -> D1Value {
+    let copy = Vec.with_capacity<u8>(value.len())
+    for b in value { copy.push(b) }
+    D1Value.Blob { value: copy }
+}
+
+/// The outcome of one statement: `results_json` is a JSON array of row objects (empty for
+/// writes), `meta_json` the JSON metadata object.
+pub struct D1Result {
+    pub success: bool
+    pub results_json: str
+    pub meta_json: str
+}
+
+pub struct D1ExecResult {
+    pub count: u64
+    pub duration: f64
+}
+
+/// Resolves the D1 database binding named `name`.
+pub fn Env.d1(e: Env, name: str) -> D1Database needs { Host } fails { Error } {
+    let handle = e.binding(BINDING_D1, name)
+    if handle == 0 {
+        fail Error.BindingMissing { name: name.clone() }
+    }
+    D1Database { handle: handle }
+}
+
+fn encode_d1_value(v: D1Value, mut w: Writer) {
+    match v {
+        D1Value.Null => w.put_u8(0)
+        D1Value.Int { value } => { w.put_u8(1); w.put_i64(value) }
+        D1Value.Real { value } => { w.put_u8(2); w.put_f64(value) }
+        D1Value.Text { value } => { w.put_u8(3); w.put_str(value) }
+        D1Value.Blob { value } => { w.put_u8(4); w.put_bytes(value) }
+    }
+}
+
+pub fn encode_d1_params(params: [D1Value], mut w: Writer) {
+    w.put_u32(params.len().to_u32())
+    for p in params {
+        encode_d1_value(p, mut w)
+    }
+}
+
+fn D1Result.decode(data: [u8]) -> D1Result fails { Error } {
+    let r = Reader.new(data)
+    let success = r.get_bool()?
+    let results_json = r.get_str()?
+    let meta_json = r.get_str()?
+    D1Result { success: success, results_json: results_json, meta_json: meta_json }
+}
+
+fn D1Result.encode(res: D1Result, mut w: Writer) {
+    w.put_bool(res.success)
+    w.put_str(res.results_json)
+    w.put_str(res.meta_json)
+}
+
+/// Prepares `sql` for execution.
+pub fn D1Database.prepare(db: D1Database, sql: str) -> D1Statement needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.d1_prepare(db.handle, std.bytes.of_str(sql), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "d1 prepare returned no statement" }
+    }
+    let r = Reader.new(payload)
+    D1Statement { handle: r.get_u32()? }
+}
+
+/// Binds `params` to the statement and returns the new statement.
+pub fn D1Statement.bind(stmt: D1Statement, params: [D1Value]) -> D1Statement needs { Host } fails { Error } {
+    let pw = Writer.new()
+    encode_d1_params(params, mut pw)
+    let encoded = pw.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.d1_bind(stmt.handle, encoded, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "d1 bind returned no statement" }
+    }
+    let r = Reader.new(payload)
+    D1Statement { handle: r.get_u32()? }
+}
+
+/// Runs the statement and returns every row.
+pub fn D1Statement.all(stmt: D1Statement) -> D1Result needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.d1_all(stmt.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "d1 all returned no result" }
+    }
+    D1Result.decode(payload)?
+}
+
+/// Runs the statement and returns its metadata only.
+pub fn D1Statement.run(stmt: D1Statement) -> D1Result needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.d1_run(stmt.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "d1 run returned no result" }
+    }
+    D1Result.decode(payload)?
+}
+
+/// The first row as JSON object text, or `None` when the statement returns no rows.
+pub fn D1Statement.first(stmt: D1Statement) -> Option<str> needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.d1_first(stmt.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else { return .None }
+    let r = Reader.new(payload)
+    .Some(r.get_str()?)
+}
+
+/// Every row as a JSON array of value arrays (D1 `.raw()`).
+pub fn D1Statement.raw(stmt: D1Statement) -> str needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.d1_raw(stmt.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "d1 raw returned no rows" }
+    }
+    let r = Reader.new(payload)
+    r.get_str()?
+}
+
+/// Runs several statements in one batch and returns each result in order.
+pub fn D1Database.batch(db: D1Database, stmts: [D1Statement]) -> Vec<D1Result> needs { Host } fails { Error } {
+    let sw = Writer.new()
+    sw.put_u32(stmts.len().to_u32())
+    for s in stmts { sw.put_u32(s.handle) }
+    let encoded = sw.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.d1_batch(db.handle, encoded, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "d1 batch returned no results" }
+    }
+    let r = Reader.new(payload)
+    let count = r.get_u32()?
+    let results = Vec.with_capacity<D1Result>(count.to_u64())
+    for _ in 0..count.to_u64() {
+        let success = r.get_bool()?
+        let results_json = r.get_str()?
+        let meta_json = r.get_str()?
+        results.push(D1Result { success: success, results_json: results_json, meta_json: meta_json })
+    }
+    results
+}
+
+/// Runs one or more SQL statements directly, without parameters.
+pub fn D1Database.exec(db: D1Database, sql: str) -> D1ExecResult needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.d1_exec(db.handle, std.bytes.of_str(sql), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "d1 exec returned no result" }
+    }
+    let r = Reader.new(payload)
+    D1ExecResult { count: r.get_u64()?, duration: r.get_f64()? }
+}
