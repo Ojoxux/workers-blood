@@ -17,6 +17,11 @@ pub extern service Host {
     fn fetch(req: [u8], mut out: [u8]) -> u32 = "wb_fetch"
     fn var_get(name: [u8], mut out: [u8]) -> u32 = "wb_var_get"
     fn env_get(call: u32, kind: u32, name: [u8]) -> u32 = "wb_env_get"
+    fn kv_get(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_kv_get"
+    fn kv_get_with_metadata(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_kv_get_with_metadata"
+    fn kv_put(handle: u32, key: [u8], value: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_kv_put"
+    fn kv_delete(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_kv_delete"
+    fn kv_list(handle: u32, opts: [u8], mut out: [u8]) -> u32 = "wb_kv_list"
 }
 
 /// A parsed host reply envelope.

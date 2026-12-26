@@ -1,0 +1,166 @@
+namespace workers;
+
+/// A Workers KV namespace binding.
+pub struct Kv {
+    handle: u32
+}
+
+/// Options for `Kv.put`. Zero values mean "not set".
+pub struct KvPutOptions {
+    pub expiration: u64
+    pub expiration_ttl: u64
+    /// JSON text stored as the key's metadata; empty for none.
+    pub metadata: str
+}
+
+pub fn KvPutOptions.new() -> KvPutOptions {
+    KvPutOptions { expiration: 0, expiration_ttl: 0, metadata: "" }
+}
+
+/// Options for `Kv.list`.
+pub struct KvListOptions {
+    pub prefix: str
+    /// 0 uses the host default (1000).
+    pub limit: u32
+    pub cursor: str
+}
+
+pub fn KvListOptions.new() -> KvListOptions {
+    KvListOptions { prefix: "", limit: 0, cursor: "" }
+}
+
+pub struct KvKey {
+    pub name: str
+    /// Unix seconds; 0 when the key never expires.
+    pub expiration: u64
+    /// JSON text; empty when the key has no metadata.
+    pub metadata: str
+}
+
+pub struct KvList {
+    pub keys: Vec<KvKey>
+    pub list_complete: bool
+    pub cursor: str
+}
+
+/// A value together with its metadata.
+pub struct KvEntry {
+    pub value: Vec<u8>
+    pub metadata: str
+}
+
+/// Resolves the KV namespace binding named `name`.
+pub fn Env.kv(e: Env, name: str) -> Kv needs { Host } fails { Error } {
+    let handle = e.binding(BINDING_KV, name)
+    if handle == 0 {
+        fail Error.BindingMissing { name: name.clone() }
+    }
+    Kv { handle: handle }
+}
+
+fn call_kv(handle: u32, key: str, op: u8) -> Vec<u8> needs { Host } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let k = std.bytes.of_str(key)
+    let n = if op == 0 {
+        Host.kv_get(handle, k, mut out.slice_mut(0, cap))
+    } else {
+        Host.kv_get_with_metadata(handle, k, mut out.slice_mut(0, cap))
+    }
+    host_finish(mut out, n)
+    out
+}
+
+/// The raw value for `key`, or `None` when it does not exist.
+pub fn Kv.get(kv: Kv, key: str) -> Option<Vec<u8>> needs { Host } fails { Error } {
+    let reply = parse_reply(call_kv(kv.handle, key, 0))?
+    match reply {
+        Reply.None => .None
+        Reply.Ok { payload } => .Some(payload)
+    }
+}
+
+/// The value for `key` decoded as UTF-8, or `None` when missing or not UTF-8.
+pub fn Kv.get_text(kv: Kv, key: str) -> Option<str> needs { Host } fails { Error } {
+    let .Some(value) = kv.get(key)? else { return .None }
+    let .Ok(text) = try std.text.from_utf8(value) else { return .None }
+    .Some(text)
+}
+
+/// The value and metadata for `key`, or `None` when it does not exist.
+pub fn Kv.get_with_metadata(kv: Kv, key: str) -> Option<KvEntry> needs { Host } fails { Error } {
+    let reply = parse_reply(call_kv(kv.handle, key, 1))?
+    let .Ok { payload } = reply else { return .None }
+    let r = Reader.new(payload)
+    let value = r.get_bytes()?
+    let metadata = r.get_str()?
+    .Some(KvEntry { value: value, metadata: metadata })
+}
+
+/// Stores `value` under `key` with default options.
+pub fn Kv.put(kv: Kv, key: str, value: [u8]) -> () needs { Host } fails { Error } {
+    kv.put_with_options(key, value, KvPutOptions.new())?
+}
+
+/// Stores a UTF-8 string under `key` with default options.
+pub fn Kv.put_text(kv: Kv, key: str, value: str) -> () needs { Host } fails { Error } {
+    kv.put(key, std.bytes.of_str(value))?
+}
+
+/// Stores `value` under `key` with explicit options.
+pub fn Kv.put_with_options(kv: Kv, key: str, value: [u8], opts: KvPutOptions) -> () needs { Host } fails { Error } {
+    let ow = Writer.new()
+    ow.put_u64(opts.expiration)
+    ow.put_u64(opts.expiration_ttl)
+    ow.put_str(opts.metadata)
+    let opt_bytes = ow.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.kv_put(kv.handle, std.bytes.of_str(key), value, opt_bytes, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Deletes `key`.
+pub fn Kv.delete(kv: Kv, key: str) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.kv_delete(kv.handle, std.bytes.of_str(key), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Lists keys matching `opts`, one page at a time.
+pub fn Kv.list(kv: Kv, opts: KvListOptions) -> KvList needs { Host } fails { Error } {
+    let ow = Writer.new()
+    ow.put_str(opts.prefix)
+    ow.put_u32(opts.limit)
+    ow.put_str(opts.cursor)
+    let opt_bytes = ow.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.kv_list(kv.handle, opt_bytes, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "kv list returned no payload" }
+    }
+    KvList.decode(payload)?
+}
+
+pub fn KvList.decode(data: [u8]) -> KvList fails { Error } {
+    let r = Reader.new(data)
+    let count = r.get_u32()?
+    let keys = Vec.with_capacity<KvKey>(count.to_u64())
+    for _ in 0..count.to_u64() {
+        let name = r.get_str()?
+        let expiration = r.get_u64()?
+        let metadata = r.get_str()?
+        keys.push(KvKey { name: name, expiration: expiration, metadata: metadata })
+    }
+    let list_complete = r.get_bool()?
+    let cursor = r.get_str()?
+    KvList { keys: keys, list_complete: list_complete, cursor: cursor }
+}
