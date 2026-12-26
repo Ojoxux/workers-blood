@@ -5,6 +5,8 @@
 // handler (worker_fetch, ...) is wrapped with WebAssembly.promising.
 
 import {
+  Writer,
+  Reader,
   encodeRequest,
   decodeRequest,
   encodeResponse,
@@ -22,7 +24,14 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 // Imports whose JS implementation awaits something and therefore suspends the wasm stack.
-const SUSPENDING = new Set(["wb_fetch"]);
+const SUSPENDING = new Set([
+  "wb_fetch",
+  "wb_kv_get",
+  "wb_kv_get_with_metadata",
+  "wb_kv_put",
+  "wb_kv_delete",
+  "wb_kv_list",
+]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
@@ -114,6 +123,70 @@ export class WorkerInstance {
         if (value == null) return 0;
         return this.allocHandle(call, { kind, name, value });
       },
+      wb_kv_get: async (handle, keyPtr, keyLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const kv = this.binding(handle, BINDING_KV);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const value = await kv.get(key, "arrayBuffer");
+          if (value == null) return replyNone();
+          return replyOk(toBytes(value));
+        });
+      },
+      wb_kv_get_with_metadata: async (handle, keyPtr, keyLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const kv = this.binding(handle, BINDING_KV);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const { value, metadata } = await kv.getWithMetadata(key, "arrayBuffer");
+          if (value == null) return replyNone();
+          const w = new Writer();
+          w.blob(toBytes(value));
+          w.str(metadata == null ? "" : JSON.stringify(metadata));
+          return replyOk(w.finish());
+        });
+      },
+      wb_kv_put: async (handle, keyPtr, keyLen, valPtr, valLen, optsPtr, optsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const kv = this.binding(handle, BINDING_KV);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const value = this.read(valPtr, valLen);
+          const opts = decodeKvPutOptions(this.read(optsPtr, optsLen));
+          await kv.put(key, value, opts);
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_kv_delete: async (handle, keyPtr, keyLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const kv = this.binding(handle, BINDING_KV);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          await kv.delete(key);
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_kv_list: async (handle, optsPtr, optsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const kv = this.binding(handle, BINDING_KV);
+          const r = new Reader(this.read(optsPtr, optsLen));
+          const prefix = r.str();
+          const limit = r.u32();
+          const cursor = r.str();
+          const query = {};
+          if (prefix) query.prefix = prefix;
+          if (limit) query.limit = limit;
+          if (cursor) query.cursor = cursor;
+          const res = await kv.list(query);
+          const w = new Writer();
+          const keys = res.keys ?? [];
+          w.u32(keys.length);
+          for (const k of keys) {
+            w.str(k.name);
+            w.u64(k.expiration ?? 0);
+            w.str(k.metadata == null ? "" : JSON.stringify(k.metadata));
+          }
+          w.u8(res.list_complete ? 1 : 0);
+          w.str(res.cursor ?? "");
+          return replyOk(w.finish());
+        });
+      },
     };
 
     const imports = { env: {} };
@@ -150,6 +223,22 @@ export class WorkerInstance {
     const value = table?.[handle & 0xffff];
     if (value === undefined) throw new Error(`stale or unknown host handle `);
     return value;
+  }
+
+  // Runs one host operation: an error thrown by the JS binding becomes an error reply.
+  async op(outPtr, outCap, fn) {
+    try {
+      return this.reply(outPtr, outCap, await fn());
+    } catch (e) {
+      return this.reply(outPtr, outCap, replyErr(errorMessage(e)));
+    }
+  }
+
+  // Returns the binding behind `handle`, checking that it has the expected kind.
+  binding(handle, kind) {
+    const h = this.lookupHandle(handle);
+    if (h.kind !== kind) throw new Error(`binding  is not of kind `);
+    return h.value;
   }
 
   // --- lifecycle ------------------------------------------------------------
@@ -215,4 +304,23 @@ export class WorkerInstance {
 function errorMessage(e) {
   if (e instanceof Error) return e.message;
   return String(e);
+}
+
+function toBytes(value) {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (typeof value === "string") return encoder.encode(value);
+  return new Uint8Array(value);
+}
+
+function decodeKvPutOptions(bytes) {
+  const r = new Reader(bytes);
+  const expiration = Number(r.u64());
+  const expirationTtl = Number(r.u64());
+  const metadata = r.str();
+  const opts = {};
+  if (expiration > 0) opts.expiration = expiration;
+  if (expirationTtl > 0) opts.expirationTtl = expirationTtl;
+  if (metadata !== "") opts.metadata = JSON.parse(metadata);
+  return opts;
 }

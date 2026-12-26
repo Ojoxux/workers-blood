@@ -30,6 +30,12 @@ export class Writer {
     this.bytes(b);
   }
 
+  u64(v) {
+    const b = new Uint8Array(8);
+    new DataView(b.buffer).setBigUint64(0, BigInt(v), true);
+    this.bytes(b);
+  }
+
   blob(b) {
     this.u32(b.length);
     this.bytes(b);
@@ -79,6 +85,13 @@ export class Reader {
     this.need(4);
     const v = this.view.getUint32(this.pos, true);
     this.pos += 4;
+    return v;
+  }
+
+  u64() {
+    this.need(8);
+    const v = this.view.getBigUint64(this.pos, true);
+    this.pos += 8;
     return v;
   }
 
