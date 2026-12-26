@@ -109,3 +109,40 @@ test("a Worker forwards a WebSocket upgrade to a Durable Object", async () => {
   await room.webSocketMessage(client.peer, "hi");
   assert.deepEqual(client.received, ["echo: hi"]);
 });
+
+import { rpcEntrypoint } from "../src/index.js";
+
+test("WorkerEntrypoint RPC methods dispatch to worker_rpc", async () => {
+  const Svc = rpcEntrypoint(module, { methods: ["echo", "version"] });
+  const svc = new Svc({}, {});
+  assert.deepEqual(await svc.echo(1, "two", { three: 3 }), [1, "two", { three: 3 }]);
+  assert.equal(await svc.version(), "0.1.0");
+  await assert.rejects(() => svc.instance.rpc("missing", [], {}, {}), /unknown rpc method/);
+});
+
+test("Durable Object RPC methods dispatch to worker_do_rpc", async () => {
+  const Counter = durableObject(module, { methods: ["echo", "count"] });
+  const room = new Counter(new FakeDOState(), {});
+  assert.deepEqual(await room.echo("x"), ["x"]);
+  assert.equal(await room.count(), 0);
+  await room.fetch(new Request("https://do/", { method: "POST" }));
+  assert.equal(await room.count(), 1);
+});
+
+test("Blood calls Service binding RPC methods", async () => {
+  const worker = serve(module);
+  const OTHER = { echo: async (...args) => args };
+  const r = await worker.fetch(
+    new Request("https://example.com/rpc?method=echo&args=%5B1%2C2%5D"),
+    { OTHER },
+    {},
+  );
+  // The counter Worker binds SELF_RPC; use the same fake under that name.
+  assert.equal(r.status, 500); // no SELF_RPC binding in this env
+  const r2 = await worker.fetch(
+    new Request("https://example.com/rpc?method=echo&args=%5B1%2C2%5D"),
+    { SELF_RPC: OTHER },
+    {},
+  );
+  assert.equal(await r2.text(), "[1,2]");
+});

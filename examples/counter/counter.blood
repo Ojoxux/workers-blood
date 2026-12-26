@@ -43,6 +43,13 @@ fn on_alarm(do_state: workers.DurableState) -> Result<(), workers.Error> needs {
 }
 
 fn info(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    if req.path() == "/rpc" {
+        let svc = env.service("SELF_RPC")?
+        let method = req.query("method") ?? "version"
+        let args = req.query("args") ?? "[]"
+        let result = svc.rpc(method, args)?
+        return workers.Response.text(200, result)
+    }
     if req.path() == "/do/ws" {
         let ns = env.durable("COUNTER")?
         let stub = ns.get(req.query("name") ?? "default")?
@@ -110,3 +117,36 @@ pub fn wb_ws_close(state: u64, call: u32, ws: u32, input: [u8], mut out: [u8]) -
 }
 
 pub fn main() {}
+
+fn on_rpc(move call: workers.RpcCall, env: workers.Env) -> Result<str, workers.Error> needs { workers.Host } {
+    let _ = env
+    if call.method == "echo" { return .Ok(call.args_json) }
+    if call.method == "version" { return .Ok("\"0.1.0\"") }
+    .Err(workers.Error.Js { message: "unknown rpc method: ${call.method}" })
+}
+
+fn on_do_rpc(move call: workers.RpcCall, do_state: workers.DurableState) -> Result<str, workers.Error> needs { workers.Host } {
+    if call.method == "echo" { return .Ok(call.args_json) }
+    if call.method == "count" {
+        return try {
+            let storage = do_state.storage()
+            let stored = storage.get("count")?
+            let n = match stored {
+                .Some(text) => std.num.parse_u64(text) ?? 0u64
+                .None => 0u64
+            }
+            "${n}"
+        }
+    }
+    .Err(workers.Error.Js { message: "unknown rpc method: ${call.method}" })
+}
+
+@export("worker_rpc")
+pub fn wb_rpc(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_rpc(state, call, input, mut out) { rpc, env => on_rpc(move rpc, env) }
+}
+
+@export("worker_do_rpc")
+pub fn wb_do_rpc(state: u64, call: u32, do_state: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_do_rpc(state, call, do_state, input, mut out) { rpc, st => on_do_rpc(move rpc, st) }
+}

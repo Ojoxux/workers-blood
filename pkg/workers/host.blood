@@ -65,6 +65,8 @@ pub extern service Host {
     fn storage_sql(state: u32, sql: [u8], params: [u8], mut out: [u8]) -> u32 = "wb_storage_sql"
     fn do_accept_ws(state: u32, ws: u32, mut out: [u8]) -> u32 = "wb_do_accept_ws"
     fn do_get_websockets(state: u32, mut out: [u8]) -> u32 = "wb_do_get_websockets"
+    fn service_rpc(svc: u32, method: [u8], args_json: [u8], mut out: [u8]) -> u32 = "wb_service_rpc"
+    fn do_rpc(stub: u32, method: [u8], args_json: [u8], mut out: [u8]) -> u32 = "wb_do_rpc"
 }
 
 /// A parsed host reply envelope.

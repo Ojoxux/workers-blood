@@ -76,6 +76,8 @@ const SUSPENDING = new Set([
   "wb_stream_read",
   "wb_do_accept_ws",
   "wb_do_get_websockets",
+  "wb_service_rpc",
+  "wb_do_rpc",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -682,6 +684,33 @@ export class WorkerInstance {
           return replyOk(w.finish());
         });
       },
+      wb_service_rpc: async (svcHandle, methodPtr, methodLen, argsPtr, argsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const svc = this.binding(svcHandle, BINDING_SERVICE);
+          const method = decoder.decode(this.read(methodPtr, methodLen));
+          const args = JSON.parse(decoder.decode(this.read(argsPtr, argsLen)));
+          const fn = svc[method];
+          if (typeof fn !== "function") throw new Error(`service has no RPC method ${method}`);
+          // Workers RPC stubs are Proxies: call the method directly, never .apply().
+          const result = await fn(...args);
+          const w = new Writer();
+          w.str(JSON.stringify(result === undefined ? null : result));
+          return replyOk(w.finish());
+        });
+      },
+      wb_do_rpc: async (stubHandle, methodPtr, methodLen, argsPtr, argsLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const stub = this.doStub(stubHandle);
+          const method = decoder.decode(this.read(methodPtr, methodLen));
+          const args = JSON.parse(decoder.decode(this.read(argsPtr, argsLen)));
+          const fn = stub[method];
+          if (typeof fn !== "function") throw new Error(`Durable Object has no RPC method ${method}`);
+          const result = await fn(...args);
+          const w = new Writer();
+          w.str(JSON.stringify(result === undefined ? null : result));
+          return replyOk(w.finish());
+        });
+      },
       wb_service_fetch: async (svcHandle, reqPtr, reqLen, outPtr, outCap) => {
         return this.op(outPtr, outCap, async () => {
           const svc = this.binding(svcHandle, BINDING_SERVICE);
@@ -849,7 +878,7 @@ export class WorkerInstance {
       }
     }
     this.handlers = {};
-    for (const name of ["worker_fetch", "worker_scheduled", "worker_queue", "worker_tail", "worker_ws_message", "worker_ws_close", "worker_do_fetch", "worker_do_alarm"]) {
+    for (const name of ["worker_fetch", "worker_scheduled", "worker_queue", "worker_tail", "worker_ws_message", "worker_ws_close", "worker_do_fetch", "worker_do_alarm", "worker_rpc", "worker_do_rpc"]) {
       if (typeof this.ex[name] === "function") {
         this.handlers[name] = WebAssembly.promising(this.ex[name]);
       }
@@ -1026,6 +1055,32 @@ export class WorkerInstance {
     if (wsHandle !== 0) this.releasePersistent(wsHandle);
     const hasBody = !NULL_BODY_STATUSES.has(resp.status);
     return new Response(hasBody ? resp.body : null, { status: resp.status, headers: resp.headers });
+  }
+
+  // Calls the module's worker_rpc export (WorkerEntrypoint RPC method) and returns the parsed
+  // JSON result.
+  async rpc(method, args, env = {}, ctx = {}) {
+    const w = new Writer();
+    w.str(method);
+    w.str(JSON.stringify(args));
+    const input = w.finish();
+    const resp = await this.invoke("worker_rpc", env, ctx, () => input);
+    if (resp.status >= 400) throw new Error(decoder.decode(resp.body));
+    const text = decoder.decode(resp.body);
+    return text === "" ? null : JSON.parse(text);
+  }
+
+  // Calls the module's worker_do_rpc export (Durable Object RPC method).
+  async doRpc(method, args) {
+    const extra = this.doStateHandle !== 0 ? [this.doStateHandle] : [];
+    const w = new Writer();
+    w.str(method);
+    w.str(JSON.stringify(args));
+    const input = w.finish();
+    const resp = await this.invoke("worker_do_rpc", this.env, this.ctx, () => input, extra);
+    if (resp.status >= 400) throw new Error(decoder.decode(resp.body));
+    const text = decoder.decode(resp.body);
+    return text === "" ? null : JSON.parse(text);
   }
 
   async alarm(env = {}, ctx = {}) {

@@ -1,0 +1,106 @@
+namespace workers;
+
+/// One RPC method call: the method name and its arguments as a JSON array.
+pub struct RpcCall {
+    pub method: str
+    pub args_json: str
+}
+
+fn decode_rpc(data: [u8]) -> RpcCall fails { Error } {
+    let r = Reader.new(data)
+    RpcCall { method: r.get_str()?, args_json: r.get_str()? }
+}
+
+fn encode_rpc_call(method: str, args_json: str) -> Vec<u8> {
+    let w = Writer.new()
+    w.put_str(method)
+    w.put_str(args_json)
+    w.finish()
+}
+
+fn store_rpc_reply(state: u64, resp: Response, mut out: [u8]) -> u32 {
+    let w = Writer.new()
+    resp.encode(mut w)
+    store_reply(state, move w.finish(), mut out)
+}
+
+/// Runs `handler` for one RPC call on a WorkerEntrypoint. Use from an `@export("worker_rpc")`
+/// entry:
+///   workers.serve_rpc(state, call, input, mut out) { rpc, env => on_rpc(rpc, env) }
+/// The handler returns the result as JSON text.
+@inline
+pub fn serve_rpc(
+    state: u64,
+    call: u32,
+    input: [u8],
+    mut out: [u8],
+    handler: (RpcCall, Env) -> Result<str, Error>,
+) -> u32 needs { Host } {
+    let resp = match try decode_rpc(input) {
+        .Ok(rpc) => match handler(rpc, Env.new(call)) {
+            .Ok(json) => {
+                let r = Response.new(200)
+                r.body = std.bytes.of_str(json)
+                r
+            }
+            .Err(e) => Response.error(500, e.message())
+        }
+        .Err(e) => Response.error(400, "bad rpc input: ${e.message()}")
+    }
+    store_rpc_reply(state, resp, mut out)
+}
+
+/// Runs `handler` for one RPC call on a Durable Object. Use from an `@export("worker_do_rpc")`
+/// entry:
+///   workers.serve_do_rpc(state, call, do_state, input, mut out) { rpc, do_state => on_rpc(rpc, do_state) }
+/// The handler returns the result as JSON text.
+@inline
+pub fn serve_do_rpc(
+    state: u64,
+    call: u32,
+    do_state: u32,
+    input: [u8],
+    mut out: [u8],
+    handler: (RpcCall, DurableState) -> Result<str, Error>,
+) -> u32 needs { Host } {
+    let resp = match try decode_rpc(input) {
+        .Ok(rpc) => match handler(rpc, DurableState { handle: do_state, call: call }) {
+            .Ok(json) => {
+                let r = Response.new(200)
+                r.body = std.bytes.of_str(json)
+                r
+            }
+            .Err(e) => Response.error(500, e.message())
+        }
+        .Err(e) => Response.error(400, "bad rpc input: ${e.message()}")
+    }
+    store_rpc_reply(state, resp, mut out)
+}
+
+fn rpc_result(reply: Reply) -> str fails { Error } {
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "rpc returned no result" }
+    }
+    let r = Reader.new(payload)
+    r.get_str()?
+}
+
+/// Calls RPC method `method` on the bound WorkerEntrypoint with `args_json` (a JSON array).
+/// Returns the result as JSON text.
+pub fn Service.rpc(svc: Service, method: str, args_json: str) -> str needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.service_rpc(svc.handle, std.bytes.of_str(method), std.bytes.of_str(args_json), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    rpc_result(parse_reply(out)?)?
+}
+
+/// Calls RPC method `method` on the Durable Object with `args_json` (a JSON array).
+/// Returns the result as JSON text.
+pub fn DurableObjectStub.rpc(stub: DurableObjectStub, method: str, args_json: str) -> str needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.do_rpc(stub.handle, std.bytes.of_str(method), std.bytes.of_str(args_json), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    rpc_result(parse_reply(out)?)?
+}

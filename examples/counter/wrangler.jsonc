@@ -7,5 +7,6 @@
   "durable_objects": {
     "bindings": [{ "name": "COUNTER", "class_name": "Counter" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Counter"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Counter"] }],
+  "services": [{ "binding": "SELF_RPC", "service": "counter", "entrypoint": "CounterService" }]
 }

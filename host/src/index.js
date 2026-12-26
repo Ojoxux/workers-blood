@@ -1,6 +1,7 @@
 // Workers entry helpers:
 //   export default serve(wasmModule);                       // Worker (fetch, scheduled, queue, tail)
 //   export const Room = durableObject(wasmModule);          // Durable Object class
+//   export const Api = rpcEntrypoint(wasmModule, {...});    // WorkerEntrypoint class with RPC methods
 
 import { WorkerInstance } from "./instance.js";
 
@@ -24,10 +25,26 @@ export function serve(module, options = {}) {
   return worker;
 }
 
+// Adds prototype methods that forward RPC calls to `call(self, name, args)`.
+function defineRpcMethods(cls, methods, call) {
+  for (const name of methods) {
+    Object.defineProperty(cls.prototype, name, {
+      async value(...args) {
+        return call(this, name, args);
+      },
+      writable: true,
+      configurable: true,
+    });
+  }
+  return cls;
+}
+
 // Returns a Durable Object class backed by the module's worker_do_fetch / worker_do_alarm
 // exports. Each Durable Object instance gets its own wasm instance and state handle.
+// `options.methods` names RPC methods dispatched to the worker_do_rpc export.
 export function durableObject(module, options = {}) {
-  return class BloodDurableObject {
+  const methods = options.methods ?? [];
+  const cls = class BloodDurableObject {
     constructor(ctx, env) {
       this.ctx = ctx;
       this.env = env;
@@ -61,6 +78,32 @@ export function durableObject(module, options = {}) {
       console.error("websocket error:", error?.message ?? error);
     }
   };
+  return defineRpcMethods(cls, methods, (self, name, args) => self.instance.doRpc(name, args));
+}
+
+// Returns a WorkerEntrypoint class backed by the module. `options.baseClass` is the
+// WorkerEntrypoint class from "cloudflare:workers" (the module is imported lazily so Node tests
+// can pass a plain class); `options.methods` names the RPC methods dispatched to the module's
+// worker_rpc export. HTTP requests go to the module's worker_fetch export.
+export function rpcEntrypoint(module, options = {}) {
+  const Base = options.baseClass ?? class {};
+  const methods = options.methods ?? [];
+  const cls = class BloodEntrypoint extends Base {
+    constructor(ctx, env) {
+      super(ctx, env);
+      this.ctx = ctx;
+      this.env = env;
+      this.instance = new WorkerInstance(module, options);
+      this.instance.start();
+    }
+
+    fetch(request) {
+      return this.instance.fetch(request, this.env, this.ctx);
+    }
+  };
+  return defineRpcMethods(cls, methods, (self, name, args) =>
+    self.instance.rpc(name, args, self.env, self.ctx),
+  );
 }
 
 export { WorkerInstance };
