@@ -1,0 +1,133 @@
+namespace workers;
+
+/// A WebSocket accepted on an incoming upgrade request. `Request.ws` is the handle for the
+/// connection (0 when the request is not a WebSocket upgrade).
+pub struct WebSocket {
+    handle: u32
+}
+
+/// One message delivered by a WebSocket.
+pub struct WsMessage {
+    /// True when the message arrived as binary data.
+    pub binary: bool
+    pub data: Vec<u8>
+}
+
+pub fn WsMessage.text(m: WsMessage) -> Option<str> {
+    if m.binary { return .None }
+    let .Ok(text) = try std.text.from_utf8(m.data.clone()) else { return .None }
+    .Some(text)
+}
+
+/// The close frame of a WebSocket.
+pub struct WsClose {
+    pub code: u16
+    pub reason: str
+    pub was_clean: bool
+}
+
+/// Accepts the connection, allowing messages to flow.
+pub fn WebSocket.accept(ws: WebSocket) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.ws_accept(ws.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Sends a text message.
+pub fn WebSocket.send(ws: WebSocket, message: str) -> () needs { Host } fails { Error } {
+    ws.send_kind(0, std.bytes.of_str(message))?
+}
+
+/// Sends a binary message.
+pub fn WebSocket.send_bytes(ws: WebSocket, data: [u8]) -> () needs { Host } fails { Error } {
+    ws.send_kind(1, data)?
+}
+
+fn WebSocket.send_kind(ws: WebSocket, kind: u8, data: [u8]) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.ws_send(ws.handle, kind, data, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Closes the connection with a close code (1000 for a normal closure) and a reason.
+pub fn WebSocket.close(ws: WebSocket, code: u16, reason: str) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.ws_close(ws.handle, code, std.bytes.of_str(reason), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Runs `handler` for one WebSocket message. Use from an `@export("worker_ws_message")` entry:
+///   workers.serve_ws_message(state, call, ws, input, mut out) { sock, msg => on_message(sock, msg) }
+@inline
+pub fn serve_ws_message(
+    state: u64,
+    call: u32,
+    ws_handle: u32,
+    input: [u8],
+    mut out: [u8],
+    handler: (WebSocket, WsMessage) -> Result<(), Error>,
+) -> u32 needs { Host } {
+    let resp = match try decode_ws_message(input) {
+        .Ok(msg) => match handler(WebSocket { handle: ws_handle }, msg) {
+            .Ok(_) => Response.empty(200)
+            .Err(e) => Response.error(500, e.message())
+        }
+        .Err(e) => Response.error(400, "bad ws message: ${e.message()}")
+    }
+    let w = Writer.new()
+    resp.encode(mut w)
+    store_reply(state, move w.finish(), mut out)
+}
+
+fn decode_ws_message(data: [u8]) -> WsMessage fails { Error } {
+    let r = Reader.new(data)
+    let binary = r.get_bool()?
+    let bytes = r.get_bytes()?
+    WsMessage { binary: binary, data: bytes }
+}
+
+/// Runs `handler` for one WebSocket close. Use from an `@export("worker_ws_close")` entry:
+///   workers.serve_ws_close(state, call, ws, input, mut out) { sock, close => on_close(sock, close) }
+@inline
+pub fn serve_ws_close(
+    state: u64,
+    call: u32,
+    ws_handle: u32,
+    input: [u8],
+    mut out: [u8],
+    handler: (WebSocket, WsClose) -> Result<(), Error>,
+) -> u32 needs { Host } {
+    let resp = match try decode_ws_close(input) {
+        .Ok(close) => match handler(WebSocket { handle: ws_handle }, close) {
+            .Ok(_) => Response.empty(200)
+            .Err(e) => Response.error(500, e.message())
+        }
+        .Err(e) => Response.error(400, "bad ws close: ${e.message()}")
+    }
+    let w = Writer.new()
+    resp.encode(mut w)
+    store_reply(state, move w.finish(), mut out)
+}
+
+fn decode_ws_close(data: [u8]) -> WsClose fails { Error } {
+    let r = Reader.new(data)
+    let code = r.get_u16()?
+    let reason = r.get_str()?
+    let was_clean = r.get_bool()?
+    WsClose { code: code, reason: reason, was_clean: was_clean }
+}
+
+/// The upgrade connection carried by `req`, or `None` when the request is not a WebSocket upgrade.
+pub fn Request.websocket(r: Request) -> Option<WebSocket> {
+    if r.ws == 0 { return .None }
+    .Some(WebSocket { handle: r.ws })
+}

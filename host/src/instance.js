@@ -22,6 +22,7 @@ export const BINDING_D1 = 3;
 export const BINDING_QUEUE = 4;
 const HANDLE_D1_STMT = 10;
 const HANDLE_QUEUE_MSG = 11;
+const HANDLE_WS = 12;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -51,6 +52,9 @@ const SUSPENDING = new Set([
   "wb_queue_send_batch",
   "wb_queue_ack",
   "wb_queue_retry",
+  "wb_ws_accept",
+  "wb_ws_send",
+  "wb_ws_close",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -64,10 +68,15 @@ export class WorkerInstance {
     }
     this.module = module;
     this.fetchImpl = options.fetch ?? ((...args) => globalThis.fetch(...args));
+    this.WebSocketPair = options.WebSocketPair ?? globalThis.WebSocketPair;
+    this.upgradeResponse = options.upgradeResponse ?? ((socket) => new Response(null, { status: 101, webSocket: socket }));
     this.env = {};
     this.calls = new Map();
     this.nextCall = 1;
     this.pending = [];
+    // Handles that outlive one invocation (WebSockets): the high bit is set and the low 31 bits
+    // index this table.
+    this.persistent = [];
     this.ex = null;
     this.state = 0n;
   }
@@ -416,6 +425,37 @@ export class WorkerInstance {
           return this.reply(outPtr, outCap, replyErr(errorMessage(e)));
         }
       },
+      wb_ws_accept: (wsHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const h = this.websocket(wsHandle);
+          if (!h.accepted) {
+            h.accepted = true;
+            h.server.accept();
+            h.server.addEventListener("message", (ev) => this.dispatchWsMessage(wsHandle, ev.data));
+            h.server.addEventListener("close", (ev) => this.dispatchWsClose(wsHandle, ev));
+            h.server.addEventListener("error", (ev) => {
+              const err = ev?.error ?? ev;
+              console.error("websocket error:", errorMessage(err));
+            });
+          }
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_ws_send: (wsHandle, kind, dataPtr, dataLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const h = this.websocket(wsHandle);
+          const data = this.read(dataPtr, dataLen);
+          h.server.send(kind === 0 ? decoder.decode(data) : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_ws_close: (wsHandle, code, reasonPtr, reasonLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const h = this.websocket(wsHandle);
+          h.server.close(Number(code), decoder.decode(this.read(reasonPtr, reasonLen)));
+          return replyOk(new Uint8Array(0));
+        });
+      },
     };
 
     const imports = { env: {} };
@@ -447,11 +487,33 @@ export class WorkerInstance {
   }
 
   lookupHandle(handle) {
+    if ((handle & 0x80000000) !== 0) {
+      const value = this.persistent[handle & 0x7fffffff];
+      if (value === undefined) throw new Error(`stale or unknown host handle ${handle}`);
+      return value;
+    }
     const call = handle >>> 16;
     const table = this.calls.get(call);
     const value = table?.[handle & 0xffff];
     if (value === undefined) throw new Error(`stale or unknown host handle ${handle}`);
     return value;
+  }
+
+  allocPersistent(value) {
+    const idx = this.persistent.length;
+    if (idx >= 0x7fffffff) throw new Error("too many persistent handles");
+    this.persistent.push(value);
+    return (0x80000000 | idx) >>> 0;
+  }
+
+  releasePersistent(handle) {
+    if ((handle & 0x80000000) !== 0) this.persistent[handle & 0x7fffffff] = undefined;
+  }
+
+  websocket(handle) {
+    const h = this.lookupHandle(handle);
+    if (h.kind !== HANDLE_WS) throw new Error("not a websocket handle");
+    return h;
   }
 
   // Runs one host operation: an error thrown by the JS binding becomes an error reply.
@@ -494,7 +556,7 @@ export class WorkerInstance {
       }
     }
     this.handlers = {};
-    for (const name of ["worker_fetch", "worker_scheduled", "worker_queue", "worker_tail"]) {
+    for (const name of ["worker_fetch", "worker_scheduled", "worker_queue", "worker_tail", "worker_ws_message", "worker_ws_close"]) {
       if (typeof this.ex[name] === "function") {
         this.handlers[name] = WebAssembly.promising(this.ex[name]);
       }
@@ -520,7 +582,7 @@ export class WorkerInstance {
   // Runs one exported handler: calls `makeInput(call)` to encode the input (handles it allocates
   // belong to this call), copies it into wasm memory, awaits the promising export, drains the
   // reply with worker_out when it did not fit, and decodes the Response frame.
-  async invoke(name, env, ctx, makeInput) {
+  async invoke(name, env, ctx, makeInput, extraArgs = []) {
     this.start();
     const fn = this.handlers[name];
     if (!fn) throw new Error(`the wasm module does not export ${name}`);
@@ -534,7 +596,7 @@ export class WorkerInstance {
     let outCap = INITIAL_OUT;
     let outPtr = this.alloc(new Uint8Array(outCap));
     try {
-      let needed = Number(await fn(this.state, call, inPtr, input.length, outPtr, outCap));
+      let needed = Number(await fn(this.state, call, ...extraArgs, inPtr, input.length, outPtr, outCap));
       if (needed > outCap) {
         this.free(outPtr, outCap);
         outCap = needed;
@@ -553,15 +615,69 @@ export class WorkerInstance {
 
   async fetch(request, env = {}, ctx = {}) {
     const body = new Uint8Array(await request.arrayBuffer());
+    let wsHandle = 0;
+    let socket = null;
+    if ((request.headers.get("upgrade") ?? "").toLowerCase() === "websocket") {
+      if (!this.WebSocketPair) throw new Error("WebSocketPair is not available in this runtime");
+      const pair = new this.WebSocketPair();
+      const [client, server] = Object.values(pair);
+      wsHandle = this.allocPersistent({ kind: HANDLE_WS, server, client, accepted: false });
+      socket = client;
+    }
     const input = encodeRequest({
       method: request.method,
       url: request.url,
       headers: request.headers,
       body,
+      ws: wsHandle,
     });
     const resp = await this.invoke("worker_fetch", env, ctx, () => input);
+    if (resp.status === 101) {
+      if (wsHandle === 0 || !this.websocket(wsHandle).accepted) {
+        throw new Error("the handler returned 101 without accepting a WebSocket");
+      }
+      return this.upgradeResponse(socket);
+    }
+    if (wsHandle !== 0) this.releasePersistent(wsHandle);
     const hasBody = !NULL_BODY_STATUSES.has(resp.status);
     return new Response(hasBody ? resp.body : null, { status: resp.status, headers: resp.headers });
+  }
+
+  async dispatchWsMessage(wsHandle, data) {
+    if (!this.hasHandler("worker_ws_message")) return;
+    const w = new Writer();
+    if (typeof data === "string") {
+      w.u8(0);
+      w.str(data);
+    } else {
+      w.u8(1);
+      w.blob(toBytes(data));
+    }
+    const input = w.finish();
+    try {
+      const resp = await this.invoke("worker_ws_message", this.env, this.ctx, () => input, [wsHandle]);
+      if (resp.status >= 400) console.error("websocket message handler failed:", decoder.decode(resp.body));
+    } catch (e) {
+      console.error("websocket message handler threw:", errorMessage(e));
+    }
+  }
+
+  async dispatchWsClose(wsHandle, ev) {
+    try {
+      if (this.hasHandler("worker_ws_close")) {
+        const w = new Writer();
+        w.u16(ev?.code ?? 1005);
+        w.str(ev?.reason ?? "");
+        w.u8(ev?.wasClean ? 1 : 0);
+        const input = w.finish();
+        const resp = await this.invoke("worker_ws_close", this.env, this.ctx, () => input, [wsHandle]);
+        if (resp.status >= 400) console.error("websocket close handler failed:", decoder.decode(resp.body));
+      }
+    } catch (e) {
+      console.error("websocket close handler threw:", errorMessage(e));
+    } finally {
+      this.releasePersistent(wsHandle);
+    }
   }
 
   async scheduled(controller, env = {}, ctx = {}) {

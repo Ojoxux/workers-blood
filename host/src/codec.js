@@ -151,6 +151,7 @@ export function encodeRequest(req) {
   w.str(req.url);
   encodeHeaders(w, req.headers);
   w.blob(req.body);
+  w.u32(req.ws ?? 0);
   return w.finish();
 }
 

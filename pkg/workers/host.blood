@@ -40,6 +40,9 @@ pub extern service Host {
     fn queue_ack(msg: u32, mut out: [u8]) -> u32 = "wb_queue_ack"
     fn queue_retry(msg: u32, delay: u64, mut out: [u8]) -> u32 = "wb_queue_retry"
     fn wait_until_fetch(req: [u8], mut out: [u8]) -> u32 = "wb_wait_until_fetch"
+    fn ws_accept(ws: u32, mut out: [u8]) -> u32 = "wb_ws_accept"
+    fn ws_send(ws: u32, kind: u8, data: [u8], mut out: [u8]) -> u32 = "wb_ws_send"
+    fn ws_close(ws: u32, code: u16, reason: [u8], mut out: [u8]) -> u32 = "wb_ws_close"
 }
 
 /// A parsed host reply envelope.

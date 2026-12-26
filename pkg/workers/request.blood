@@ -6,10 +6,12 @@ pub struct Request {
     pub url: str
     pub headers: Headers
     pub body: Vec<u8>
+    /// Handle of the WebSocket upgrade connection; 0 when the request is not one.
+    pub ws: u32
 }
 
 pub fn Request.new(method: str, url: str) -> Request {
-    Request { method: method.clone(), url: url.clone(), headers: Headers.new(), body: Vec.new() }
+    Request { method: method.clone(), url: url.clone(), headers: Headers.new(), body: Vec.new(), ws: 0 }
 }
 
 pub fn Request.header(r: Request, name: str) -> Option<str> {
@@ -29,6 +31,7 @@ pub fn Request.encode(r: Request, mut w: Writer) {
     w.put_str(r.url)
     r.headers.encode(mut w)
     w.put_bytes(r.body)
+    w.put_u32(r.ws)
 }
 
 pub fn Request.decode(data: [u8]) -> Request fails { Error } {
@@ -37,7 +40,9 @@ pub fn Request.decode(data: [u8]) -> Request fails { Error } {
     let url = r.get_str()?
     let headers = Headers.decode(mut r)?
     let body = r.get_bytes()?
-    Request { method: method, url: url, headers: headers, body: body }
+    let ws_res = try r.get_u32()
+    let ws = ws_res.ok() ?? 0u32
+    Request { method: method, url: url, headers: headers, body: body, ws: ws }
 }
 
 /// The path part of the URL: everything after the authority and before `?` or `#`.
