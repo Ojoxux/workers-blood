@@ -8,10 +8,12 @@ pub struct Request {
     pub body: Vec<u8>
     /// Handle of the WebSocket upgrade connection; 0 when the request is not one.
     pub ws: u32
+    /// Handle of the readable request body stream; 0 when the host buffered the body.
+    stream: u32
 }
 
 pub fn Request.new(method: str, url: str) -> Request {
-    Request { method: method.clone(), url: url.clone(), headers: Headers.new(), body: Vec.new(), ws: 0 }
+    Request { method: method.clone(), url: url.clone(), headers: Headers.new(), body: Vec.new(), ws: 0, stream: 0 }
 }
 
 pub fn Request.header(r: Request, name: str) -> Option<str> {
@@ -32,6 +34,7 @@ pub fn Request.encode(r: Request, mut w: Writer) {
     r.headers.encode(mut w)
     w.put_bytes(r.body)
     w.put_u32(r.ws)
+    w.put_u32(r.stream)
 }
 
 pub fn Request.decode(data: [u8]) -> Request fails { Error } {
@@ -42,7 +45,9 @@ pub fn Request.decode(data: [u8]) -> Request fails { Error } {
     let body = r.get_bytes()?
     let ws_res = try r.get_u32()
     let ws = ws_res.ok() ?? 0u32
-    Request { method: method, url: url, headers: headers, body: body, ws: ws }
+    let stream_res = try r.get_u32()
+    let stream = stream_res.ok() ?? 0u32
+    Request { method: method, url: url, headers: headers, body: body, ws: ws, stream: stream }
 }
 
 /// The path part of the URL: everything after the authority and before `?` or `#`.
@@ -120,4 +125,11 @@ pub fn percent_decode(s: str) -> str {
     std.text.from_utf8(std.bytes.Bytes.into_vec(move out)) catch {
         _ => s.clone()
     }
+}
+
+/// The request body as a readable stream, when the host streams request bodies (the
+/// `streamRequestBody` host option); `None` when the body was buffered into `body`.
+pub fn Request.body_stream(r: Request) -> Option<Stream> {
+    if r.stream == 0 { return .None }
+    .Some(Stream { handle: r.stream })
 }

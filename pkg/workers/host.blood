@@ -48,6 +48,7 @@ pub extern service Host {
     fn stream_response(call: u32, status: u16, headers: [u8], mut out: [u8]) -> u32 = "wb_stream_response"
     fn stream_write(stream: u32, data: [u8], mut out: [u8]) -> u32 = "wb_stream_write"
     fn stream_close(stream: u32, mut out: [u8]) -> u32 = "wb_stream_close"
+    fn stream_read(stream: u32, mut out: [u8]) -> u32 = "wb_stream_read"
     fn storage_get(state: u32, key: [u8], mut out: [u8]) -> u32 = "wb_storage_get"
     fn storage_put(state: u32, key: [u8], json: [u8], mut out: [u8]) -> u32 = "wb_storage_put"
     fn storage_get_bytes(state: u32, key: [u8], mut out: [u8]) -> u32 = "wb_storage_get_bytes"

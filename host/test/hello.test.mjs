@@ -366,3 +366,22 @@ test("D1 first_column and raw with column names", async () => {
   r = await inst.fetch(new Request("https://example.com/d1/rawcols?sql=SELECT"), env);
   assert.deepEqual(JSON.parse(await r.text()), [["id", "name"], [1, "a"], [2, "b"]]);
 });
+
+test("request bodies are buffered by default and streamed with streamRequestBody", async () => {
+  // Default: buffered into Request.body.
+  const buffered = makeInstance();
+  let r = await buffered.fetch(new Request("https://example.com/body", { method: "POST", body: "hello body" }), {});
+  assert.equal(await r.text(), "buffered:hello body");
+
+  // Streaming: the handler reads chunks through Request.body_stream().
+  const streamed = new WorkerInstance(module, { streamRequestBody: true }).start();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("part-1 "));
+      controller.enqueue(new TextEncoder().encode("part-2"));
+      controller.close();
+    },
+  });
+  r = await streamed.fetch(new Request("https://example.com/body", { method: "POST", body, duplex: "half" }), {});
+  assert.equal(await r.text(), "streamed:2:part-1 part-2");
+});

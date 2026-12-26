@@ -27,6 +27,7 @@ const HANDLE_D1_STMT = 10;
 const HANDLE_QUEUE_MSG = 11;
 const HANDLE_WS = 12;
 const HANDLE_STREAM = 13;
+const HANDLE_STREAM_READ = 16;
 const HANDLE_DO_STATE = 14;
 const HANDLE_DO_STUB = 15;
 
@@ -72,6 +73,7 @@ const SUSPENDING = new Set([
   "wb_do_fetch",
   "wb_service_fetch",
   "wb_storage_sql",
+  "wb_stream_read",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -99,6 +101,7 @@ export class WorkerInstance {
     this.persistent = [];
     this.headResolvers = new Map();
     this.streamResponses = new Map();
+    this.streamRequestBody = options.streamRequestBody ?? false;
     this.ex = null;
     this.state = 0n;
   }
@@ -540,6 +543,15 @@ export class WorkerInstance {
           return replyOk(new Uint8Array(0));
         });
       },
+      wb_stream_read: async (streamHandle, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const h = this.lookupHandle(streamHandle);
+          if (h.kind !== HANDLE_STREAM_READ) throw new Error("not a readable stream handle");
+          const { done, value } = await h.reader.read();
+          if (done) return replyNone();
+          return replyOk(toBytes(value));
+        });
+      },
       wb_storage_get: async (stateHandle, keyPtr, keyLen, outPtr, outCap) => {
         return this.op(outPtr, outCap, async () => {
           const storage = this.storage(stateHandle);
@@ -901,7 +913,15 @@ export class WorkerInstance {
   // --- handlers -------------------------------------------------------------
 
   async fetch(request, env = {}, ctx = {}) {
-    const body = new Uint8Array(await request.arrayBuffer());
+    // By default the body is buffered into Request.body. With streamRequestBody the handler
+    // reads it chunk by chunk through Request.body_stream() instead.
+    let body = new Uint8Array(0);
+    let bodyReader = null;
+    if (this.streamRequestBody && request.body != null) {
+      bodyReader = request.body.getReader();
+    } else {
+      body = new Uint8Array(await request.arrayBuffer());
+    }
     let wsHandle = 0;
     let socket = null;
     if ((request.headers.get("upgrade") ?? "").toLowerCase() === "websocket") {
@@ -911,21 +931,33 @@ export class WorkerInstance {
       wsHandle = this.allocPersistent({ kind: HANDLE_WS, server, client, accepted: false });
       socket = client;
     }
-    const input = encodeRequest({
+    const base = {
       method: request.method,
       url: request.url,
       headers: request.headers,
       body,
       ws: wsHandle,
-    });
+    };
     let resolveHead;
     const headPromise = new Promise((r) => {
       resolveHead = r;
     });
     const extra = this.doStateHandle !== 0 ? [this.doStateHandle] : [];
-    const run = this.invoke(this.fetchHandler, env, ctx, () => input, extra, (call) => {
-      this.headResolvers.set(call, resolveHead);
-    });
+    const run = this.invoke(
+      this.fetchHandler,
+      env,
+      ctx,
+      (call) => {
+        const stream = bodyReader
+          ? this.allocHandle(call, { kind: HANDLE_STREAM_READ, reader: bodyReader })
+          : 0;
+        return encodeRequest({ ...base, stream });
+      },
+      extra,
+      (call) => {
+        this.headResolvers.set(call, resolveHead);
+      },
+    );
     const first = await Promise.race([
       run.then((resp) => ({ resp })),
       headPromise.then((streamed) => ({ streamed })),
