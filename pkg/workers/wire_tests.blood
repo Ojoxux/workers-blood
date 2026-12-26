@@ -1,0 +1,33 @@
+namespace workers;
+
+test "writer and reader round-trip primitives" {
+    let w = Writer.new()
+    w.put_u8(7)
+    w.put_u16(300)
+    w.put_u32(70000)
+    w.put_bytes([1, 2, 3])
+    w.put_str("hello")
+    let bytes = w.finish()
+    let r = Reader.new(bytes)
+    assert r.get_u8()? == 7
+    assert r.get_u16()? == 300
+    assert r.get_u32()? == 70000
+    assert r.get_bytes()? == [1, 2, 3]
+    assert r.get_str()? == "hello"
+    assert r.remaining() == 0
+}
+
+test "reader fails on truncated input" {
+    let r = Reader.new([1, 0])
+    let err = (try r.get_u32()).err()
+    assert err.is_some()
+}
+
+test "reader rejects invalid utf-8" {
+    let w = Writer.new()
+    w.put_u32(2)
+    w.put_u8(0xff)
+    w.put_u8(0xfe)
+    let r = Reader.new(w.finish())
+    assert (try r.get_str()).is_err()
+}
