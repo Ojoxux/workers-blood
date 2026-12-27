@@ -244,6 +244,9 @@ fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { wo
     if path == "/body" {
         return handle_body(req, env)?
     }
+    if path == "/rate" || path == "/cache" || path.starts_with("/workers-cache") || path == "/aborted" {
+        return handle_extras(req, env)?
+    }
     if path == "/ai" || path.starts_with("/vectorize") || path.starts_with("/workflow") || path == "/hyperdrive" || path == "/email" || path == "/assets" {
         return handle_bindings(req, env)?
     }
@@ -405,4 +408,53 @@ fn handle_bindings(req: workers.Request, env: workers.Env) -> workers.Response n
         return workers.Response.text(200, "asset:${resp.status}:$text")
     }
     workers.Response.text(404, "unknown bindings route")
+}
+
+fn handle_extras(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let path = req.path()
+    if path == "/rate" {
+        let rl = env.rate_limit("RATE")?
+        let allowed = rl.limit(req.query("key") ?? "anon")?
+        if allowed { return workers.Response.text(200, "allowed") }
+        return workers.Response.text(429, "limited")
+    }
+    if path == "/cache" {
+        let cache = workers.Cache.default()?
+        if req.method == "DELETE" {
+            let removed = cache.delete(req)?
+            if removed { return workers.Response.text(200, "deleted") }
+            return workers.Response.text(404, "miss")
+        }
+        let hit = cache.match(req)?
+        if hit is .Some(resp) { return resp }
+        let fresh = workers.Response.text(200, "fresh")
+        cache.put(req, fresh)?
+        return fresh
+    }
+    if path == "/workers-cache/purge" {
+        env.cache_purge()?
+        return workers.Response.text(200, "purged")
+    }
+    if path == "/workers-cache/invalidate" {
+        env.cache_invalidate()?
+        return workers.Response.text(200, "invalidated")
+    }
+    if path == "/aborted" {
+        if env.aborted()? { return workers.Response.text(200, "aborted") }
+        return workers.Response.text(200, "live")
+    }
+    workers.Response.text(404, "unknown extras route")
+}
+
+fn on_abort(env: workers.Env) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        let kv = env.kv("CACHE")?
+        kv.put_text("aborted", "1")?
+        ()
+    }
+}
+
+@export("worker_abort")
+pub fn wb_abort(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_abort(state, call, input, mut out) { env => on_abort(env) }
 }

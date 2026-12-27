@@ -7,10 +7,13 @@ pub struct Response {
     pub body: Vec<u8>
     /// Handle of a forwarded WebSocket (a 101 from a Durable Object stub); 0 otherwise.
     ws: u32
+    /// True for a failure response made by the SDK (`Response.error`): the host hides its detail
+    /// unless `exposeErrors` is set, and logs it with the request's ray id.
+    error_detail: bool
 }
 
 pub fn Response.new(status: u16) -> Response {
-    Response { status: status, headers: Headers.new(), body: Vec.new(), ws: 0 }
+    Response { status: status, headers: Headers.new(), body: Vec.new(), ws: 0, error_detail: false }
 }
 
 /// An empty response with the given status.
@@ -34,9 +37,12 @@ pub fn Response.html(status: u16, body: str) -> Response {
     r
 }
 
-/// A `text/plain` response carrying an error message; used for unhandled handler failures.
+/// A `text/plain` failure response carrying a message; used by the serve helpers for unhandled
+/// handler failures. The host hides the message in production (see `error_detail`).
 pub fn Response.error(status: u16, message: str) -> Response {
-    Response.text(status, message)
+    let r = Response.text(status, message)
+    r.error_detail = true
+    r
 }
 
 pub fn Response.encode(r: Response, mut w: Writer) {
@@ -44,6 +50,7 @@ pub fn Response.encode(r: Response, mut w: Writer) {
     r.headers.encode(mut w)
     w.put_bytes(r.body)
     w.put_u32(r.ws)
+    w.put_bool(r.error_detail)
 }
 
 pub fn Response.decode(data: [u8]) -> Response fails { Error } {
@@ -53,5 +60,7 @@ pub fn Response.decode(data: [u8]) -> Response fails { Error } {
     let body = r.get_bytes()?
     let ws_res = try r.get_u32()
     let ws = ws_res.ok() ?? 0u32
-    Response { status: status, headers: headers, body: body, ws: ws }
+    let err_res = try r.get_bool()
+    let error_detail = err_res.ok() ?? false
+    Response { status: status, headers: headers, body: body, ws: ws, error_detail: error_detail }
 }

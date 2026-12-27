@@ -171,6 +171,7 @@ export function encodeResponse(resp) {
   encodeHeaders(w, resp.headers ?? new Headers());
   w.blob(resp.body);
   w.u32(resp.websocket ?? 0);
+  w.u8(resp.errorDetail ? 1 : 0);
   return w.finish();
 }
 
@@ -180,7 +181,8 @@ export function decodeResponse(bytes) {
   const headers = decodeHeaders(r);
   const body = r.blob();
   const websocket = r.done() ? 0 : r.u32();
-  return { status, headers, body, websocket };
+  const errorDetail = r.done() ? false : r.u8() !== 0;
+  return { status, headers, body, websocket, errorDetail };
 }
 
 // Host reply envelopes: tag 0 = ok + payload, 1 = error + message, 2 = none.

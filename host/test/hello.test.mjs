@@ -96,11 +96,21 @@ test("KV get_with_metadata returns value and metadata", async () => {
   assert.equal(await r.text(), "value|{\"n\":1}");
 });
 
-test("missing KV binding fails the handler with 500", async () => {
+test("missing KV binding fails the handler with a hidden 500 and a ray id", async () => {
   const inst = makeInstance();
-  const r = await inst.fetch(new Request("https://example.com/kv?key=x"), {});
+  const r = await inst.fetch(new Request("https://example.com/kv?key=x", { headers: { "cf-ray": "abc123-NRT" } }), {});
   assert.equal(r.status, 500);
-  assert.match(await r.text(), /CACHE/);
+  const text = await r.text();
+  assert.match(text, /Internal Server Error/);
+  assert.match(text, /ray: abc123-NRT/);
+  assert.doesNotMatch(text, /CACHE/);
+
+  const dev = new WorkerInstance(module, { exposeErrors: true }).start();
+  const r2 = await dev.fetch(new Request("https://example.com/kv?key=x", { headers: { "cf-ray": "abc123-NRT" } }), {});
+  assert.equal(r2.status, 500);
+  const devText = await r2.text();
+  assert.match(devText, /CACHE/);
+  assert.match(devText, /ray: abc123-NRT/);
 });
 
 test("vars are read from env", async () => {
@@ -424,4 +434,114 @@ test("specialized bindings: AI, Vectorize, Workflows, Hyperdrive, Email, Fetcher
   assert.deepEqual(JSON.parse(await r.text()), { messageId: "msg-1", subject: "hi" });
   r = await inst.fetch(new Request("https://example.com/assets"), env);
   assert.equal(await r.text(), "asset:200:index of https://assets.local/index.html");
+});
+
+test("the module boots on the first event and a failed boot answers 500 then retries", async () => {
+  const lazy = new WorkerInstance(module);
+  assert.equal(lazy.ex, null);
+  const r = await lazy.fetch(new Request("https://example.com/"), {});
+  assert.equal(r.status, 200);
+  assert.ok(lazy.ex);
+
+  // An empty wasm module has no worker_open export: boot fails, the request gets a generic 500,
+  // and the next request tries again.
+  const empty = new WebAssembly.Module(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+  const broken = new WorkerInstance(empty);
+  const errors = [];
+  const origError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    const r1 = await broken.fetch(new Request("https://example.com/"), {});
+    assert.equal(r1.status, 500);
+    assert.match(await r1.text(), /Internal Server Error/);
+    assert.equal(broken.bootPromise, null);
+    const r2 = await broken.fetch(new Request("https://example.com/"), {});
+    assert.equal(r2.status, 500);
+    assert.ok(errors.length >= 2);
+  } finally {
+    console.error = origError;
+  }
+});
+
+test("Rate Limiting binding allows or blocks by key", async () => {
+  const inst = makeInstance();
+  const env = { RATE: { limit: async ({ key }) => key !== "banned" } };
+  let r = await inst.fetch(new Request("https://example.com/rate?key=ok"), env);
+  assert.equal(r.status, 200);
+  assert.equal(await r.text(), "allowed");
+  r = await inst.fetch(new Request("https://example.com/rate?key=banned"), env);
+  assert.equal(r.status, 429);
+  assert.equal(await r.text(), "limited");
+});
+
+function fakeCaches() {
+  const stores = new Map();
+  const store = (name) => {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const m = stores.get(name);
+    return {
+      async match(req) {
+        const e = m.get(req.url);
+        return e ? new Response(e.body, { status: e.status, headers: e.headers }) : undefined;
+      },
+      async put(req, resp) {
+        const body = new Uint8Array(await resp.arrayBuffer());
+        m.set(req.url, { status: resp.status, headers: resp.headers, body });
+      },
+      async delete(req) {
+        return m.delete(req.url);
+      },
+    };
+  };
+  return { default: store("default"), open: async (name) => store(name) };
+}
+
+test("Cache API match, put and delete", async () => {
+  globalThis.caches = fakeCaches();
+  try {
+    const inst = makeInstance();
+    let r = await inst.fetch(new Request("https://example.com/cache"), {});
+    assert.equal(await r.text(), "fresh");
+    r = await inst.fetch(new Request("https://example.com/cache"), {});
+    assert.equal(await r.text(), "fresh");
+    r = await inst.fetch(new Request("https://example.com/cache", { method: "DELETE" }), {});
+    assert.equal(r.status, 200);
+    assert.equal(await r.text(), "deleted");
+    r = await inst.fetch(new Request("https://example.com/cache", { method: "DELETE" }), {});
+    assert.equal(r.status, 404);
+  } finally {
+    delete globalThis.caches;
+  }
+});
+
+test("Workers Cache purge and invalidate call ctx.cache", async () => {
+  const inst = makeInstance();
+  const calls = [];
+  const ctx = { cache: { purge: async () => calls.push("purge"), invalidate: async () => calls.push("invalidate") } };
+  let r = await inst.fetch(new Request("https://example.com/workers-cache/purge"), {}, ctx);
+  assert.equal(await r.text(), "purged");
+  r = await inst.fetch(new Request("https://example.com/workers-cache/invalidate"), {}, ctx);
+  assert.equal(await r.text(), "invalidated");
+  assert.deepEqual(calls, ["purge", "invalidate"]);
+});
+
+test("aborted reflects the request signal and worker_abort runs on disconnect", async () => {
+  const kv = new FakeKV();
+  let release;
+  const gate = new Promise((r) => {
+    release = r;
+  });
+  const inst = makeInstance({ fetch: async () => { await gate; return new Response("late"); } });
+  const controller = new AbortController();
+  const pending = inst.fetch(new Request("https://example.com/fetch", { signal: controller.signal }), { CACHE: kv });
+  await new Promise((r) => setTimeout(r, 5));
+  controller.abort();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(await kv.get("aborted"), "1");
+  release();
+  await pending;
+  const r = await inst.fetch(new Request("https://example.com/aborted", { signal: controller.signal }), {});
+  assert.equal(await r.text(), "aborted");
+  const live = await inst.fetch(new Request("https://example.com/aborted"), {});
+  assert.equal(await live.text(), "live");
 });

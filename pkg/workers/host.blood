@@ -78,6 +78,14 @@ pub extern service Host {
     fn hyperdrive_connection(handle: u32, mut out: [u8]) -> u32 = "wb_hyperdrive_connection"
     fn email_send(handle: u32, message_json: [u8], mut out: [u8]) -> u32 = "wb_email_send"
     fn fetcher_fetch(handle: u32, req: [u8], mut out: [u8]) -> u32 = "wb_fetcher_fetch"
+    fn rate_limit(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_rate_limit"
+    fn cache_open(name: [u8], mut out: [u8]) -> u32 = "wb_cache_open"
+    fn cache_match(handle: u32, req: [u8], mut out: [u8]) -> u32 = "wb_cache_match"
+    fn cache_put(handle: u32, req: [u8], resp: [u8], mut out: [u8]) -> u32 = "wb_cache_put"
+    fn cache_delete(handle: u32, req: [u8], mut out: [u8]) -> u32 = "wb_cache_delete"
+    fn cache_purge(call: u32, mut out: [u8]) -> u32 = "wb_cache_purge"
+    fn cache_invalidate(call: u32, mut out: [u8]) -> u32 = "wb_cache_invalidate"
+    fn aborted(call: u32, mut out: [u8]) -> u32 = "wb_aborted"
 }
 
 /// A parsed host reply envelope.

@@ -2,27 +2,26 @@
 //   export default serve(wasmModule);                       // Worker (fetch, scheduled, queue, tail)
 //   export const Room = durableObject(wasmModule);          // Durable Object class
 //   export const Api = rpcEntrypoint(wasmModule, {...});    // WorkerEntrypoint class with RPC methods
+//
+// The wasm module is instantiated on the first event, not at module scope, so the boot counts
+// as request time instead of startup CPU time. A failed boot answers with a generic 500, logs
+// the error and is retried on the next event.
+//
+// Options: exposeErrors (default false) puts failure details in 500 response bodies (for
+// development); streamRequestBody (default false) lets handlers read the request body as a
+// stream through Request.body_stream().
 
 import { WorkerInstance } from "./instance.js";
 
-// Returns a Workers default export backed by the given WebAssembly.Module. Only the handlers the
-// wasm module exports are present on the returned object.
+// Returns a Workers default export backed by the given WebAssembly.Module.
 export function serve(module, options = {}) {
   const instance = new WorkerInstance(module, options);
-  const worker = {};
-  if (instance.hasHandler("worker_fetch")) {
-    worker.fetch = (request, env, ctx) => instance.fetch(request, env, ctx);
-  }
-  if (instance.hasHandler("worker_scheduled")) {
-    worker.scheduled = (controller, env, ctx) => instance.scheduled(controller, env, ctx);
-  }
-  if (instance.hasHandler("worker_queue")) {
-    worker.queue = (batch, env, ctx) => instance.queue(batch, env, ctx);
-  }
-  if (instance.hasHandler("worker_tail")) {
-    worker.tail = (events, env, ctx) => instance.tail(events, env, ctx);
-  }
-  return worker;
+  return {
+    fetch: (request, env, ctx) => instance.fetch(request, env, ctx),
+    scheduled: (controller, env, ctx) => instance.scheduled(controller, env, ctx),
+    queue: (batch, env, ctx) => instance.queue(batch, env, ctx),
+    tail: (events, env, ctx) => instance.tail(events, env, ctx),
+  };
 }
 
 // Adds prototype methods that forward RPC calls to `call(self, name, args)`.
@@ -53,7 +52,6 @@ export function durableObject(module, options = {}) {
         fetchHandler: "worker_do_fetch",
         alarmHandler: "worker_do_alarm",
       });
-      this.instance.start();
       this.instance.setDurableState(ctx);
     }
 
@@ -94,7 +92,6 @@ export function rpcEntrypoint(module, options = {}) {
       this.ctx = ctx;
       this.env = env;
       this.instance = new WorkerInstance(module, options);
-      this.instance.start();
     }
 
     fetch(request) {

@@ -1,0 +1,86 @@
+namespace workers;
+
+/// A Cache API store: `Cache.default()` (caches.default) or `Cache.open(name)`.
+pub struct Cache {
+    handle: u32
+}
+
+/// The default cache (`caches.default`).
+pub fn Cache.default() -> Cache needs { Host } fails { Error } {
+    Cache.open("")?
+}
+
+/// A named cache (`caches.open(name)`).
+pub fn Cache.open(name: str) -> Cache needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.cache_open(std.bytes.of_str(name), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let .Ok { payload } = parse_reply(out)? else {
+        fail Error.BadWire { message: "cache open returned no handle" }
+    }
+    let r = Reader.new(payload)
+    Cache { handle: r.get_u32()? }
+}
+
+/// The stored response for `req`, or `None` on a miss.
+pub fn Cache.match(cache: Cache, req: Request) -> Option<Response> needs { Host } fails { Error } {
+    let rw = Writer.new()
+    req.encode(mut rw)
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.cache_match(cache.handle, rw.view(), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else { return .None }
+    .Some(Response.decode(payload)?)
+}
+
+/// Stores `resp` under `req`. The response is copied, so the caller can still return it.
+pub fn Cache.put(cache: Cache, req: Request, resp: Response) -> () needs { Host } fails { Error } {
+    let rw = Writer.new()
+    req.encode(mut rw)
+    let sw = Writer.new()
+    resp.encode(mut sw)
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.cache_put(cache.handle, rw.view(), sw.view(), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Deletes the stored response for `req`. True when one was removed.
+pub fn Cache.delete(cache: Cache, req: Request) -> bool needs { Host } fails { Error } {
+    let rw = Writer.new()
+    req.encode(mut rw)
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.cache_delete(cache.handle, rw.view(), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let .Ok { payload } = parse_reply(out)? else {
+        fail Error.BadWire { message: "cache delete returned no answer" }
+    }
+    if payload.len() == 0 { return false }
+    payload[0] != 0
+}
+
+/// Purges this Worker's entries from Workers Cache (`ctx.cache.purge()`).
+pub fn Env.cache_purge(e: Env) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.cache_purge(e.call, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Invalidates this Worker's entries in Workers Cache (`ctx.cache.invalidate()`).
+pub fn Env.cache_invalidate(e: Env) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.cache_invalidate(e.call, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}

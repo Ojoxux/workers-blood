@@ -73,8 +73,21 @@ pub fn wb_fetch(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs 
 
 Add other handlers only if you need them: `worker_scheduled` (`workers.serve_scheduled`),
 `worker_queue` (`workers.serve_queue`), `worker_tail` (`workers.serve_tail`),
-`worker_ws_message`/`worker_ws_close` (`workers.serve_ws_message`/`serve_ws_close`), and for a
-Durable Object `worker_do_fetch`/`worker_do_alarm` (`workers.serve_do_fetch`/`serve_do_alarm`).
+`worker_ws_message`/`worker_ws_close` (`workers.serve_ws_message`/`serve_ws_close`),
+`worker_abort` (`workers.serve_abort`, runs when the client disconnects), `worker_rpc`
+(`workers.serve_rpc`), and for a Durable Object `worker_do_fetch`/`worker_do_alarm`
+(`workers.serve_do_fetch`/`serve_do_alarm`), `worker_do_rpc` (`workers.serve_do_rpc`).
+
+## Host behaviour
+
+- The module is instantiated on the first event, not at module scope (so boot counts as request
+  time). A failed boot answers 500, logs the error and is retried on the next event.
+- Unhandled handler failures return a generic `Internal Server Error` plus `ray: <id>` (from
+  `cf-ray`, or a generated id); the detail goes to `console.error` with the same ray line.
+  `serve(wasm, { exposeErrors: true })` (or on `durableObject` / `rpcEntrypoint`) puts the detail
+  in the body for development.
+- `serve(wasm, { streamRequestBody: true })` skips buffering the request body; the handler reads
+  chunks with `req.body_stream()` and `Stream.read()`.
 
 JS entry (`examples/hello/worker.js`):
 
@@ -124,6 +137,10 @@ export default serve(wasm);
 - Hyperdrive: `env.connection_string(name)`.
 - Email: `env.email(name).send(message_json)`.
 - Fetcher bindings (Static Assets `ASSETS`, Browser Rendering, ...): `env.fetcher(name).fetch(req)`.
+- Rate Limiting: `env.rate_limit(name).limit(key) -> bool`.
+- Cache API: `Cache.default()`, `Cache.open(name)`, `match(req)`, `put(req, resp)`, `delete(req)`.
+- Workers Cache: `env.cache_purge()`, `env.cache_invalidate()` (ctx.cache).
+- Client disconnects: `env.aborted()` and the `worker_abort` handler.
 - RPC: `rpcEntrypoint(wasm, { baseClass: WorkerEntrypoint, methods: [...] })` exposes
   `worker_rpc` as a WorkerEntrypoint; `durableObject(wasm, { methods: [...] })` exposes
   `worker_do_rpc` as DO RPC methods. Blood calls them with `service.rpc(method, args_json)` and

@@ -29,11 +29,13 @@ const BINDING_WORKFLOW = 9;
 const BINDING_HYPERDRIVE = 10;
 const BINDING_EMAIL = 11;
 const BINDING_FETCHER = 12;
+const BINDING_RATELIMIT = 13;
 const HANDLE_D1_STMT = 10;
 const HANDLE_QUEUE_MSG = 11;
 const HANDLE_WS = 12;
 const HANDLE_STREAM = 13;
 const HANDLE_STREAM_READ = 16;
+const HANDLE_CACHE = 17;
 const HANDLE_DO_STATE = 14;
 const HANDLE_DO_STUB = 15;
 
@@ -95,6 +97,13 @@ const SUSPENDING = new Set([
   "wb_hyperdrive_connection",
   "wb_email_send",
   "wb_fetcher_fetch",
+  "wb_rate_limit",
+  "wb_cache_open",
+  "wb_cache_match",
+  "wb_cache_put",
+  "wb_cache_delete",
+  "wb_cache_purge",
+  "wb_cache_invalidate",
 ]);
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -123,7 +132,11 @@ export class WorkerInstance {
     this.headResolvers = new Map();
     this.streamResponses = new Map();
     this.streamRequestBody = options.streamRequestBody ?? false;
+    this.exposeErrors = options.exposeErrors ?? false;
+    this.bootPromise = null;
     this.doSocketHandles = new Map();
+    this.callCtx = new Map();
+    this.callSignals = new Map();
     this.ex = null;
     this.state = 0n;
   }
@@ -815,6 +828,80 @@ export class WorkerInstance {
           return replyOk(encodeResponse({ status: resp.status, headers: resp.headers, body }));
         });
       },
+      wb_rate_limit: async (handle, keyPtr, keyLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const rl = this.binding(handle, BINDING_RATELIMIT);
+          const key = decoder.decode(this.read(keyPtr, keyLen));
+          const allowed = await rl.limit({ key });
+          return replyOk(new Uint8Array([allowed ? 1 : 0]));
+        });
+      },
+      wb_cache_open: async (namePtr, nameLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const name = decoder.decode(this.read(namePtr, nameLen));
+          if (typeof caches === "undefined") throw new Error("the Cache API is not available in this runtime");
+          const cache = name === "" ? caches.default : await caches.open(name);
+          const handle = this.allocPersistent({ kind: HANDLE_CACHE, cache });
+          const w = new Writer();
+          w.u32(handle);
+          return replyOk(w.finish());
+        });
+      },
+      wb_cache_match: async (handle, reqPtr, reqLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const cache = this.cache(handle);
+          const req = decodeRequest(this.read(reqPtr, reqLen));
+          const hit = await cache.match(new Request(req.url, { method: req.method, headers: req.headers }));
+          if (hit == null) return replyNone();
+          const body = new Uint8Array(await hit.arrayBuffer());
+          return replyOk(encodeResponse({ status: hit.status, headers: hit.headers, body }));
+        });
+      },
+      wb_cache_put: async (handle, reqPtr, reqLen, respPtr, respLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const cache = this.cache(handle);
+          const req = decodeRequest(this.read(reqPtr, reqLen));
+          const resp = decodeResponse(this.read(respPtr, respLen));
+          const response = new Response(NULL_BODY_STATUSES.has(resp.status) ? null : resp.body, {
+            status: resp.status,
+            headers: resp.headers,
+          });
+          await cache.put(new Request(req.url, { method: req.method, headers: req.headers }), response);
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_cache_delete: async (handle, reqPtr, reqLen, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const cache = this.cache(handle);
+          const req = decodeRequest(this.read(reqPtr, reqLen));
+          const removed = await cache.delete(new Request(req.url, { method: req.method, headers: req.headers }));
+          return replyOk(new Uint8Array([removed ? 1 : 0]));
+        });
+      },
+      wb_cache_purge: async (call, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const ctx = this.callCtx.get(call);
+          if (!ctx?.cache || typeof ctx.cache.purge !== "function") {
+            throw new Error("Workers Cache is not enabled on this Worker (ctx.cache.purge)");
+          }
+          await ctx.cache.purge();
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_cache_invalidate: async (call, outPtr, outCap) => {
+        return this.op(outPtr, outCap, async () => {
+          const ctx = this.callCtx.get(call);
+          if (!ctx?.cache || typeof ctx.cache.invalidate !== "function") {
+            throw new Error("Workers Cache is not enabled on this Worker (ctx.cache.invalidate)");
+          }
+          await ctx.cache.invalidate();
+          return replyOk(new Uint8Array(0));
+        });
+      },
+      wb_aborted: (call, outPtr, outCap) => {
+        const signal = this.callSignals.get(call);
+        return this.syncOp(outPtr, outCap, () => replyOk(new Uint8Array([signal?.aborted ? 1 : 0])));
+      },
       wb_service_fetch: async (svcHandle, reqPtr, reqLen, outPtr, outCap) => {
         return this.op(outPtr, outCap, async () => {
           const svc = this.binding(svcHandle, BINDING_SERVICE);
@@ -974,29 +1061,74 @@ export class WorkerInstance {
 
   start() {
     if (this.ex) return this;
-    this.ex = new WebAssembly.Instance(this.module, this.imports()).exports;
-    if (typeof this.ex.__wasm_call_ctors === "function") this.ex.__wasm_call_ctors();
+    const ex = new WebAssembly.Instance(this.module, this.imports()).exports;
+    if (typeof ex.__wasm_call_ctors === "function") ex.__wasm_call_ctors();
     for (const name of ["worker_open", "worker_close", "worker_out"]) {
-      if (typeof this.ex[name] !== "function") {
+      if (typeof ex[name] !== "function") {
         throw new Error(`the wasm module does not export ${name}; did you add the @export lines?`);
       }
     }
-    this.handlers = {};
-    for (const name of ["worker_fetch", "worker_scheduled", "worker_queue", "worker_tail", "worker_ws_message", "worker_ws_close", "worker_do_fetch", "worker_do_alarm", "worker_rpc", "worker_do_rpc"]) {
-      if (typeof this.ex[name] === "function") {
-        this.handlers[name] = WebAssembly.promising(this.ex[name]);
+    const handlers = {};
+    for (const name of ["worker_fetch", "worker_scheduled", "worker_queue", "worker_tail", "worker_ws_message", "worker_ws_close", "worker_do_fetch", "worker_do_alarm", "worker_rpc", "worker_do_rpc", "worker_abort"]) {
+      if (typeof ex[name] === "function") {
+        handlers[name] = WebAssembly.promising(ex[name]);
       }
     }
-    if (Object.keys(this.handlers).length === 0) {
+    if (Object.keys(handlers).length === 0) {
       throw new Error("the wasm module exports no handler (worker_fetch, worker_scheduled, ...)");
     }
-    this.state = BigInt(this.ex.worker_open());
+    // Commit only after every check passed, so a failed boot leaves the instance unstarted.
+    this.ex = ex;
+    this.handlers = handlers;
+    this.state = BigInt(ex.worker_open());
     return this;
   }
 
   hasHandler(name) {
     this.start();
     return this.handlers[name] !== undefined;
+  }
+
+  // Boots the module on first use. A failed boot is logged and retried on the next call instead
+  // of wedging the isolate.
+  ensureStarted() {
+    if (this.ex) return Promise.resolve(this);
+    if (!this.bootPromise) {
+      this.bootPromise = Promise.resolve()
+        .then(() => this.start())
+        .catch((e) => {
+          this.bootPromise = null;
+          throw e;
+        });
+    }
+    return this.bootPromise;
+  }
+
+  // Applies the error policy to a failure response from the SDK: hide the detail behind a
+  // generic 500 and a ray id, log the detail, or show it when exposeErrors is set.
+  errorResponse(resp, request) {
+    const detail = decoder.decode(resp.body);
+    const ray = request?.headers?.get("cf-ray") ?? crypto.randomUUID();
+    console.error(`[workers-blood] ${detail}\nray: ${ray}`);
+    if (!this.exposeErrors) {
+      return new Response(`Internal Server Error\nray: ${ray}\n`, {
+        status: 500,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    }
+    return new Response(`${detail}\nray: ${ray}\n`, { status: resp.status, headers: resp.headers });
+  }
+
+  bootErrorResponse(e, request) {
+    const ray = request?.headers?.get("cf-ray") ?? crypto.randomUUID();
+    console.error(`[workers-blood] failed to start the wasm module: ${errorMessage(e)}\nray: ${ray}`);
+    const body = this.exposeErrors
+      ? `Internal Server Error: ${errorMessage(e)}\nray: ${ray}\n`
+      : `Internal Server Error\nray: ${ray}\n`;
+    return new Response(body, {
+      status: 500,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
   }
 
   dispose() {
@@ -1009,7 +1141,7 @@ export class WorkerInstance {
   // belong to this call), copies it into wasm memory, awaits the promising export, drains the
   // reply with worker_out when it did not fit, and decodes the Response frame.
   async invoke(name, env, ctx, makeInput, extraArgs = [], onCall = null) {
-    this.start();
+    await this.ensureStarted();
     const fn = this.handlers[name];
     if (!fn) throw new Error(`the wasm module does not export ${name}`);
     this.env = env;
@@ -1017,6 +1149,7 @@ export class WorkerInstance {
     const call = this.nextCall;
     this.nextCall = (this.nextCall + 1) & 0xffff;
     if (this.nextCall === 0) this.nextCall = 1;
+    this.callCtx.set(call, ctx);
     if (onCall) onCall(call);
     const input = makeInput(call);
     const inPtr = this.alloc(input);
@@ -1056,6 +1189,14 @@ export class WorkerInstance {
     this.calls.delete(call);
     this.headResolvers.delete(call);
     this.streamResponses.delete(call);
+    this.callCtx.delete(call);
+    this.callSignals.delete(call);
+  }
+
+  cache(handle) {
+    const h = this.lookupHandle(handle);
+    if (h.kind !== HANDLE_CACHE) throw new Error("not a cache handle");
+    return h.cache;
   }
 
   stream(handle) {
@@ -1086,6 +1227,14 @@ export class WorkerInstance {
   // --- handlers -------------------------------------------------------------
 
   async fetch(request, env = {}, ctx = {}) {
+    try {
+      await this.ensureStarted();
+    } catch (e) {
+      return this.bootErrorResponse(e, request);
+    }
+    if (!this.handlers?.[this.fetchHandler]) {
+      return new Response("Not Found", { status: 404 });
+    }
     // By default the body is buffered into Request.body. With streamRequestBody the handler
     // reads it chunk by chunk through Request.body_stream() instead.
     let body = new Uint8Array(0);
@@ -1116,6 +1265,9 @@ export class WorkerInstance {
       resolveHead = r;
     });
     const extra = this.doStateHandle !== 0 ? [this.doStateHandle] : [];
+    if (this.handlers.worker_abort && request.signal && typeof request.signal.addEventListener === "function") {
+      request.signal.addEventListener("abort", () => this.dispatchAbort(env, ctx), { once: true });
+    }
     const run = this.invoke(
       this.fetchHandler,
       env,
@@ -1129,6 +1281,7 @@ export class WorkerInstance {
       extra,
       (call) => {
         this.headResolvers.set(call, resolveHead);
+        this.callSignals.set(call, request.signal);
       },
     );
     const first = await Promise.race([
@@ -1157,8 +1310,19 @@ export class WorkerInstance {
       return this.upgradeResponse(socket);
     }
     if (wsHandle !== 0) this.releasePersistent(wsHandle);
+    if (resp.errorDetail) return this.errorResponse(resp, request);
     const hasBody = !NULL_BODY_STATUSES.has(resp.status);
     return new Response(hasBody ? resp.body : null, { status: resp.status, headers: resp.headers });
+  }
+
+  // Runs the worker_abort export when the client disconnects. Failures are logged only.
+  async dispatchAbort(env, ctx) {
+    try {
+      const resp = await this.invoke("worker_abort", env, ctx, () => new Uint8Array(0));
+      if (resp.errorDetail) console.error("abort handler failed:", decoder.decode(resp.body));
+    } catch (e) {
+      console.error("abort handler threw:", errorMessage(e));
+    }
   }
 
   // Calls the module's worker_rpc export (WorkerEntrypoint RPC method) and returns the parsed
