@@ -1,0 +1,28 @@
+namespace workers;
+
+/// A Rate Limiting binding.
+pub struct RateLimit {
+    handle: u32
+}
+
+/// Resolves the Rate Limiting binding named `name`.
+pub fn Env.rate_limit(e: Env, name: str) -> RateLimit needs { Host } fails { Error } {
+    let handle = e.binding(BINDING_RATELIMITER, name)
+    if handle == 0 {
+        fail Error.BindingMissing { name: name.clone() }
+    }
+    RateLimit { handle: handle }
+}
+
+/// Counts one unit against `key`. True when the request is within the limit.
+pub fn RateLimit.limit(rl: RateLimit, key: str) -> bool needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.rate_limit(rl.handle, std.bytes.of_str(key), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let .Ok { payload } = parse_reply(out)? else {
+        fail Error.BadWire { message: "rate limit returned no answer" }
+    }
+    if payload.len() == 0 { return false }
+    payload[0] != 0
+}

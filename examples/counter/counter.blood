@@ -1,0 +1,152 @@
+namespace counter;
+
+fn handle(req: workers.Request, env: workers.Env, do_state: workers.DurableState) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let _ = env
+    if req.websocket() is .Some(ws) {
+        do_state.accept_websocket(ws)?
+        return workers.Response.empty(101)
+    }
+    let storage = do_state.storage()
+    let path = req.path()
+    if path == "/alarm" {
+        storage.set_alarm(1700000000000)?
+        return workers.Response.text(200, "armed")
+    }
+    if path == "/sql" {
+        let _ = storage.sql("CREATE TABLE IF NOT EXISTS hits (n INTEGER)")?
+        if req.method == "POST" {
+            let _ = storage.sql("INSERT INTO hits VALUES (1)")?
+            return workers.Response.text(201, "inserted")
+        }
+        let rows = storage.sql("SELECT COUNT(*) AS c FROM hits")?
+        return workers.Response.text(200, rows)
+    }
+    let stored = storage.get("count")?
+    let n = match stored {
+        .Some(text) => std.num.parse_u64(text) ?? 0u64
+        .None => 0u64
+    }
+    if req.method == "POST" {
+        n += 1
+        storage.put("count", "${n}")?
+    }
+    workers.Response.text(200, "${n}")
+}
+
+fn on_alarm(do_state: workers.DurableState) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        let storage = do_state.storage()
+        storage.put("count", "0")?
+        storage.delete_alarm()?
+        ()
+    }
+}
+
+fn info(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    if req.path() == "/rpc" {
+        let svc = env.service("SELF_RPC")?
+        let method = req.query("method") ?? "version"
+        let args = req.query("args") ?? "[]"
+        let result = svc.rpc(method, args)?
+        return workers.Response.text(200, result)
+    }
+    if req.path() == "/do/ws" {
+        let ns = env.durable("COUNTER")?
+        let stub = ns.get(req.query("name") ?? "default")?
+        let inner = workers.Request.new("GET", "https://do/ws")
+        inner.headers.set("Upgrade", "websocket")
+        return stub.fetch(inner)?
+    }
+    if req.path() == "/do" || req.path() == "/do/sql" {
+        let ns = env.durable("COUNTER")?
+        let name = req.query("name") ?? "default"
+        let stub = ns.get(name)?
+        let inner_url = if req.path() == "/do/sql" { "https://do/sql" } else { "https://do/" }
+        let inner = workers.Request.new(req.method, inner_url)
+        return stub.fetch(inner)?
+    }
+    workers.Response.text(200, "counter: this Worker hosts the Counter Durable Object")
+}
+
+@export("worker_open")
+pub fn wb_open() -> u64 { workers.open() }
+
+@export("worker_close")
+pub fn wb_close(handle: u64) { workers.close(handle) }
+
+@export("worker_out")
+pub fn wb_out(handle: u64, mut out: [u8]) -> u32 { workers.out(handle, mut out) }
+
+@export("worker_fetch")
+pub fn wb_fetch(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_fetch(state, call, input, mut out) { req, env => try info(req, env) }
+}
+
+@export("worker_do_fetch")
+pub fn wb_do_fetch(state: u64, call: u32, do_state: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_do_fetch(state, call, do_state, input, mut out) { req, env, st => try handle(req, env, st) }
+}
+
+fn on_ws_message(ws: workers.WebSocket, msg: workers.WsMessage) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        let text = msg.text() ?? "<binary>"
+        ws.send("echo: $text")?
+        ()
+    }
+}
+
+fn on_ws_close(ws: workers.WebSocket, close: workers.WsClose) -> Result<(), workers.Error> needs { workers.Host } {
+    let _ = ws
+    let _ = close
+    .Ok(())
+}
+
+@export("worker_do_alarm")
+pub fn wb_do_alarm(state: u64, call: u32, do_state: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_do_alarm(state, call, do_state, input, mut out) { st => on_alarm(st) }
+}
+
+@export("worker_ws_message")
+pub fn wb_ws_message(state: u64, call: u32, ws: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_ws_message(state, call, ws, input, mut out) { sock, msg => on_ws_message(sock, msg) }
+}
+
+@export("worker_ws_close")
+pub fn wb_ws_close(state: u64, call: u32, ws: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_ws_close(state, call, ws, input, mut out) { sock, close => on_ws_close(sock, close) }
+}
+
+pub fn main() {}
+
+fn on_rpc(move call: workers.RpcCall, env: workers.Env) -> Result<str, workers.Error> needs { workers.Host } {
+    let _ = env
+    if call.method == "echo" { return .Ok(call.args_json) }
+    if call.method == "version" { return .Ok("\"0.1.0\"") }
+    .Err(workers.Error.Js { message: "unknown rpc method: ${call.method}" })
+}
+
+fn on_do_rpc(move call: workers.RpcCall, do_state: workers.DurableState) -> Result<str, workers.Error> needs { workers.Host } {
+    if call.method == "echo" { return .Ok(call.args_json) }
+    if call.method == "count" {
+        return try {
+            let storage = do_state.storage()
+            let stored = storage.get("count")?
+            let n = match stored {
+                .Some(text) => std.num.parse_u64(text) ?? 0u64
+                .None => 0u64
+            }
+            "${n}"
+        }
+    }
+    .Err(workers.Error.Js { message: "unknown rpc method: ${call.method}" })
+}
+
+@export("worker_rpc")
+pub fn wb_rpc(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_rpc(state, call, input, mut out) { rpc, env => on_rpc(move rpc, env) }
+}
+
+@export("worker_do_rpc")
+pub fn wb_do_rpc(state: u64, call: u32, do_state: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_do_rpc(state, call, do_state, input, mut out) { rpc, st => on_do_rpc(move rpc, st) }
+}

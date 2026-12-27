@@ -1,0 +1,14 @@
+{
+  "name": "workers-blood",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./instance": "./src/instance.js",
+    "./codec": "./src/codec.js"
+  },
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

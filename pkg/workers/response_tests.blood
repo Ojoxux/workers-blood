@@ -1,0 +1,20 @@
+namespace workers;
+
+test "response text sets the content type" {
+    let r = Response.text(200, "hi")
+    assert r.status == 200
+    assert (r.headers.get("Content-Type") ?? "") == "text/plain; charset=utf-8"
+    assert r.body == std.bytes.of_str("hi")
+}
+
+test "response round-trips through the wire format" {
+    let r = Response.html(404, "<p>missing</p>")
+    r.headers.add("x-extra", "1")
+    let w = Writer.new()
+    r.encode(mut w)
+    let back = Response.decode(w.finish())?
+    assert back.status == 404
+    assert (back.headers.get("content-type") ?? "") == "text/html; charset=utf-8"
+    assert (back.headers.get("x-extra") ?? "") == "1"
+    assert back.body == std.bytes.of_str("<p>missing</p>")
+}

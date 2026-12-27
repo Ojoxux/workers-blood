@@ -1,0 +1,9 @@
+/// `workers`: Blood SDK for Cloudflare Workers, running as a wasm32 module driven by a JS host
+/// over JSPI. See `host/` for the JS side.
+Package {
+    name: "workers"
+    caps: []
+    ffi: Ffi {
+        symbols: ["wb_*"]
+    }
+}

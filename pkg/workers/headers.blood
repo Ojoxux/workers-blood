@@ -1,0 +1,80 @@
+namespace workers;
+
+/// One header line. Names keep the case they were given; lookups ignore ASCII case.
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+/// An ordered list of header lines. Duplicate names are allowed, as in HTTP.
+pub struct Headers {
+    entries: Vec<Header>
+}
+
+pub fn Headers.new() -> Headers {
+    Headers { entries: Vec.new() }
+}
+
+pub fn Headers.add(mut h: Headers, name: str, value: str) {
+    h.entries.push(Header { name: name.clone(), value: value.clone() })
+}
+
+/// Replaces every existing line with `name` by one line, or appends it.
+pub fn Headers.set(mut h: Headers, name: str, value: str) {
+    h.remove(name)
+    h.add(name, value)
+}
+
+pub fn Headers.remove(mut h: Headers, name: str) {
+    let kept: Vec<Header> = []
+    for e in h.entries {
+        if !std.text.eq_ignore_ascii_case(e.name, name) {
+            kept.push(Header { name: e.name.clone(), value: e.value.clone() })
+        }
+    }
+    h.entries = kept
+}
+
+/// The first value for `name`, ignoring ASCII case.
+pub fn Headers.get(h: Headers, name: str) -> Option<str> {
+    for e in h.entries {
+        if std.text.eq_ignore_ascii_case(e.name, name) {
+            return .Some(e.value.clone())
+        }
+    }
+    .None
+}
+
+pub fn Headers.len(h: Headers) -> u64 {
+    h.entries.len()
+}
+
+pub fn Headers.is_empty(h: Headers) -> bool {
+    h.entries.is_empty()
+}
+
+/// Calls `f` with each (name, value) pair in order.
+pub fn Headers.for_each(h: Headers, f: (str, str) -> () fails E) -> () fails E {
+    for e in h.entries {
+        f(e.name, e.value)?
+    }
+}
+
+pub fn Headers.encode(h: Headers, mut w: Writer) {
+    w.put_u32(h.entries.len().to_u32())
+    for e in h.entries {
+        w.put_str(e.name)
+        w.put_str(e.value)
+    }
+}
+
+pub fn Headers.decode(mut r: Reader) -> Headers fails { Error } {
+    let count = r.get_u32()?
+    let h = Headers.new()
+    for _ in 0..count.to_u64() {
+        let name = r.get_str()?
+        let value = r.get_str()?
+        h.add(name, value)
+    }
+    h
+}

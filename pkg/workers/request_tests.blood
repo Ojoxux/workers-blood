@@ -1,0 +1,50 @@
+namespace workers;
+
+test "request round-trips through the wire format" {
+    let req = Request.new("POST", "https://example.com/submit?x=1")
+    req.headers.add("Content-Type", "application/json")
+    req.body = std.bytes.of_str("{\"a\":1}")
+    let w = Writer.new()
+    req.encode(mut w)
+    let back = Request.decode(w.finish())?
+    assert back.method == "POST"
+    assert back.url == "https://example.com/submit?x=1"
+    assert (back.header("content-type") ?? "") == "application/json"
+    assert (back.text() ?? "") == "{\"a\":1}"
+}
+
+test "request text is none for invalid utf-8" {
+    let req = Request.new("POST", "https://example.com/")
+    req.body = [0xff, 0xfe]
+    assert req.text().is_none()
+}
+
+test "request path strips scheme, authority, query and fragment" {
+    let r = Request.new("GET", "https://example.com/a/b?x=1#top")
+    assert r.path() == "/a/b"
+    let root = Request.new("GET", "https://example.com?x=1")
+    assert root.path() == "/"
+    let plain = Request.new("GET", "https://example.com")
+    assert plain.path() == "/"
+}
+
+test "request query reads named parameters" {
+    let r = Request.new("GET", "https://example.com/x?a=1&key=hello&flag&a=2#frag")
+    assert (r.query("a") ?? "") == "1"
+    assert (r.query("key") ?? "") == "hello"
+    assert (r.query("flag") ?? "x") == ""
+    assert r.query("missing").is_none()
+    let none = Request.new("GET", "https://example.com/x")
+    assert none.query("a").is_none()
+}
+
+test "request query decodes percent escapes and plus" {
+    let r = Request.new("GET", "https://example.com/x?q=hello+world%21&pct=%2Fpath")
+    assert (r.query("q") ?? "") == "hello world!"
+    assert (r.query("pct") ?? "") == "/path"
+}
+
+test "percent_decode leaves invalid escapes alone" {
+    assert percent_decode("a%zzb") == "a%zzb"
+    assert percent_decode("a%2") == "a%2"
+}

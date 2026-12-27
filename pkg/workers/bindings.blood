@@ -1,0 +1,194 @@
+namespace workers;
+
+fn resolve_binding(e: Env, kind: u32, name: str) -> u32 needs { Host } fails { Error } {
+    let handle = e.binding(kind, name)
+    if handle == 0 {
+        fail Error.BindingMissing { name: name.clone() }
+    }
+    handle
+}
+
+// --- AI ---------------------------------------------------------------------
+
+/// A Workers AI binding.
+pub struct Ai {
+    handle: u32
+}
+
+/// Resolves the AI binding named `name`.
+pub fn Env.ai(e: Env, name: str) -> Ai needs { Host } fails { Error } {
+    Ai { handle: resolve_binding(e, BINDING_AI, name)? }
+}
+
+/// Runs `model` with `inputs_json` (a JSON object) and returns the result as JSON text.
+pub fn Ai.run(ai: Ai, model: str, inputs_json: str) -> str needs { Host } fails { Error } {
+    ai.run_with_options(model, inputs_json, "")?
+}
+
+/// Runs `model` with `inputs_json` and `opts_json` (a JSON object; empty for none).
+pub fn Ai.run_with_options(ai: Ai, model: str, inputs_json: str, opts_json: str) -> str needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.ai_run(ai.handle, std.bytes.of_str(model), std.bytes.of_str(inputs_json), std.bytes.of_str(opts_json), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    json_reply(parse_reply(out)?)?
+}
+
+// --- Vectorize --------------------------------------------------------------
+
+/// A Vectorize index binding.
+pub struct Vectorize {
+    handle: u32
+}
+
+/// Resolves the Vectorize binding named `name`.
+pub fn Env.vectorize(e: Env, name: str) -> Vectorize needs { Host } fails { Error } {
+    Vectorize { handle: resolve_binding(e, BINDING_VECTORIZE, name)? }
+}
+
+fn vectorize_op(handle: u32, op: u8, json: str) -> str needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let payload = std.bytes.of_str(json)
+    let n = match op {
+        0 => Host.vectorize_query(handle, payload, std.bytes.of_str("{}"), mut out.slice_mut(0, cap))
+        1 => Host.vectorize_insert(handle, payload, mut out.slice_mut(0, cap))
+        2 => Host.vectorize_upsert(handle, payload, mut out.slice_mut(0, cap))
+        3 => Host.vectorize_delete_by_ids(handle, payload, mut out.slice_mut(0, cap))
+        _ => Host.vectorize_get_by_ids(handle, payload, mut out.slice_mut(0, cap))
+    }
+    host_finish(mut out, n)
+    json_reply(parse_reply(out)?)?
+}
+
+/// Queries the index with a vector (JSON array); `opts_json` is a JSON object or empty.
+pub fn Vectorize.query(v: Vectorize, vector_json: str, opts_json: str) -> str needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.vectorize_query(v.handle, std.bytes.of_str(vector_json), std.bytes.of_str(opts_json), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    json_reply(parse_reply(out)?)?
+}
+
+/// Inserts vectors (JSON array of `{id, values, metadata?, namespace?}`).
+pub fn Vectorize.insert(v: Vectorize, vectors_json: str) -> str needs { Host } fails { Error } {
+    vectorize_op(v.handle, 1, vectors_json)?
+}
+
+/// Upserts vectors (JSON array of `{id, values, metadata?, namespace?}`).
+pub fn Vectorize.upsert(v: Vectorize, vectors_json: str) -> str needs { Host } fails { Error } {
+    vectorize_op(v.handle, 2, vectors_json)?
+}
+
+/// Deletes vectors by id (JSON array of strings).
+pub fn Vectorize.delete_by_ids(v: Vectorize, ids_json: str) -> str needs { Host } fails { Error } {
+    vectorize_op(v.handle, 3, ids_json)?
+}
+
+/// Fetches vectors by id (JSON array of strings).
+pub fn Vectorize.get_by_ids(v: Vectorize, ids_json: str) -> str needs { Host } fails { Error } {
+    vectorize_op(v.handle, 4, ids_json)?
+}
+
+// --- Workflows --------------------------------------------------------------
+
+/// A Workflows binding.
+pub struct Workflow {
+    handle: u32
+}
+
+/// Resolves the Workflows binding named `name`.
+pub fn Env.workflow(e: Env, name: str) -> Workflow needs { Host } fails { Error } {
+    Workflow { handle: resolve_binding(e, BINDING_WORKFLOW, name)? }
+}
+
+/// Starts an instance with `params_json` (a JSON object; empty for none) and returns
+/// `{"id": ...}` as JSON text.
+pub fn Workflow.create(w: Workflow, params_json: str) -> str needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.workflow_create(w.handle, std.bytes.of_str(params_json), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    json_reply(parse_reply(out)?)?
+}
+
+/// Returns `{"id": ..., "status": ...}` for instance `id` as JSON text.
+pub fn Workflow.get(w: Workflow, id: str) -> str needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.workflow_get(w.handle, std.bytes.of_str(id), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    json_reply(parse_reply(out)?)?
+}
+
+// --- Hyperdrive -------------------------------------------------------------
+
+/// The connection string of the Hyperdrive binding named `name`.
+pub fn Env.connection_string(e: Env, name: str) -> str needs { Host } fails { Error } {
+    let handle = resolve_binding(e, BINDING_HYPERDRIVE, name)?
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.hyperdrive_connection(handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let .Ok { payload } = parse_reply(out)? else {
+        fail Error.BadWire { message: "hyperdrive returned no connection string" }
+    }
+    let r = Reader.new(payload)
+    r.get_str()?
+}
+
+// --- Email ------------------------------------------------------------------
+
+/// An Email Sending binding.
+pub struct Email {
+    handle: u32
+}
+
+/// Resolves the Email binding named `name`.
+pub fn Env.email(e: Env, name: str) -> Email needs { Host } fails { Error } {
+    Email { handle: resolve_binding(e, BINDING_EMAIL, name)? }
+}
+
+/// Sends a message described by `message_json` (`{from, to, subject, text?, html?, ...}`) and
+/// returns the result as JSON text.
+pub fn Email.send(email: Email, message_json: str) -> str needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.email_send(email.handle, std.bytes.of_str(message_json), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    json_reply(parse_reply(out)?)?
+}
+
+// --- Fetcher (ASSETS, Browser Rendering, ...) -------------------------------
+
+/// Any binding with a `fetch` method (Static Assets `ASSETS`, Browser Rendering, ...).
+pub struct Fetcher {
+    handle: u32
+}
+
+/// Resolves the binding named `name`.
+pub fn Env.fetcher(e: Env, name: str) -> Fetcher needs { Host } fails { Error } {
+    Fetcher { handle: resolve_binding(e, BINDING_FETCHER, name)? }
+}
+
+/// Sends `req` to the binding's `fetch`.
+pub fn Fetcher.fetch(f: Fetcher, req: Request) -> Response needs { Host } fails { Error } {
+    let w = Writer.new()
+    req.encode(mut w)
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.fetcher_fetch(f.handle, w.view(), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let .Ok { payload } = parse_reply(out)? else {
+        fail Error.BadWire { message: "fetcher returned no response" }
+    }
+    Response.decode(payload)?
+}
+
+fn json_reply(reply: Reply) -> str fails { Error } {
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "binding returned no result" }
+    }
+    let r = Reader.new(payload)
+    r.get_str()?
+}

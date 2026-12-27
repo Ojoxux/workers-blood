@@ -1,0 +1,317 @@
+namespace workers;
+
+/// The Durable Object instance state: storage, alarms and the invocation id.
+pub struct DurableState {
+    handle: u32
+    call: u32
+}
+
+/// A Durable Object's durable storage.
+pub struct Storage {
+    handle: u32
+}
+
+pub fn DurableState.storage(s: DurableState) -> Storage {
+    Storage { handle: s.handle }
+}
+
+/// Options for `Storage.list`. Empty strings and false mean "not set".
+pub struct StorageListOptions {
+    pub prefix: str
+    pub start: str
+    pub end: str
+    pub reverse: bool
+    /// 0 uses the host default.
+    pub limit: u32
+}
+
+pub fn StorageListOptions.new() -> StorageListOptions {
+    StorageListOptions { prefix: "", start: "", end: "", reverse: false, limit: 0 }
+}
+
+/// One entry of `Storage.list`.
+pub struct StorageEntry {
+    pub key: str
+    /// JSON text of the stored value.
+    pub value_json: str
+}
+
+pub struct StorageList {
+    pub entries: Vec<StorageEntry>
+    pub list_complete: bool
+}
+
+/// The JSON text of the value stored under `key`, or `None` when it does not exist.
+pub fn Storage.get(st: Storage, key: str) -> Option<str> needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_get(st.handle, std.bytes.of_str(key), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else { return .None }
+    let r = Reader.new(payload)
+    .Some(r.get_str()?)
+}
+
+/// Stores the JSON value `json` under `key`.
+pub fn Storage.put(st: Storage, key: str, json: str) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_put(st.handle, std.bytes.of_str(key), std.bytes.of_str(json), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// The bytes stored under `key`, or `None` when it does not exist.
+pub fn Storage.get_bytes(st: Storage, key: str) -> Option<Vec<u8>> needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_get_bytes(st.handle, std.bytes.of_str(key), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    match reply {
+        Reply.None => .None
+        Reply.Ok { payload } => .Some(payload)
+    }
+}
+
+/// Stores `value` as an ArrayBuffer under `key`.
+pub fn Storage.put_bytes(st: Storage, key: str, value: [u8]) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_put_bytes(st.handle, std.bytes.of_str(key), value, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Deletes `key`.
+pub fn Storage.delete(st: Storage, key: str) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_delete(st.handle, std.bytes.of_str(key), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Lists stored entries matching `opts`.
+pub fn Storage.list(st: Storage, opts: StorageListOptions) -> StorageList needs { Host } fails { Error } {
+    let ow = Writer.new()
+    ow.put_str(opts.prefix)
+    ow.put_str(opts.start)
+    ow.put_str(opts.end)
+    ow.put_bool(opts.reverse)
+    ow.put_u32(opts.limit)
+    let opt_bytes = ow.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_list(st.handle, opt_bytes, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "storage list returned no payload" }
+    }
+    StorageList.decode(payload)?
+}
+
+pub fn StorageList.decode(data: [u8]) -> StorageList fails { Error } {
+    let r = Reader.new(data)
+    let count = r.get_u32()?
+    let entries = Vec.with_capacity<StorageEntry>(count.to_u64())
+    for _ in 0..count.to_u64() {
+        let key = r.get_str()?
+        let value_json = r.get_str()?
+        entries.push(StorageEntry { key: key, value_json: value_json })
+    }
+    let list_complete = r.get_bool()?
+    StorageList { entries: entries, list_complete: list_complete }
+}
+
+/// The pending alarm time in unix milliseconds, or `None` when no alarm is set.
+pub fn Storage.get_alarm(st: Storage) -> Option<u64> needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_get_alarm(st.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else { return .None }
+    let r = Reader.new(payload)
+    .Some(r.get_u64()?)
+}
+
+/// Schedules the alarm for `time_ms` (unix milliseconds).
+pub fn Storage.set_alarm(st: Storage, time_ms: u64) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_set_alarm(st.handle, time_ms, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Removes the alarm.
+pub fn Storage.delete_alarm(st: Storage) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_delete_alarm(st.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Deletes every stored key.
+pub fn Storage.delete_all(st: Storage) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_delete_all(st.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Runs `handler` for one Durable Object fetch. Use from an `@export("worker_do_fetch")` entry:
+///   workers.serve_do_fetch(state, call, do_state, input, mut out) { req, env, do_state => ... }
+@inline
+pub fn serve_do_fetch(
+    state: u64,
+    call: u32,
+    do_state: u32,
+    input: [u8],
+    mut out: [u8],
+    handler: (Request, Env, DurableState) -> Result<Response, Error>,
+) -> u32 needs { Host } {
+    let resp = match try Request.decode(input) {
+        .Ok(req) => match handler(req, Env.new(call), DurableState { handle: do_state, call: call }) {
+            .Ok(r) => r
+            .Err(e) => Response.error(500, e.message())
+        }
+        .Err(e) => Response.error(400, "bad request: ${e.message()}")
+    }
+    let w = Writer.new()
+    resp.encode(mut w)
+    store_reply(state, move w.finish(), mut out)
+}
+
+/// Runs `handler` for a Durable Object alarm. Use from an `@export("worker_do_alarm")` entry:
+///   workers.serve_do_alarm(state, call, do_state, input, mut out) { do_state => on_alarm(do_state) }
+@inline
+pub fn serve_do_alarm(
+    state: u64,
+    call: u32,
+    do_state: u32,
+    input: [u8],
+    mut out: [u8],
+    handler: (DurableState) -> Result<(), Error>,
+) -> u32 needs { Host } {
+    let _ = input
+    let resp = match handler(DurableState { handle: do_state, call: call }) {
+        .Ok(_) => Response.empty(200)
+        .Err(e) => Response.error(500, e.message())
+    }
+    let w = Writer.new()
+    resp.encode(mut w)
+    store_reply(state, move w.finish(), mut out)
+}
+
+/// A Durable Object namespace binding (env.COUNTER).
+pub struct DurableObjectNamespace {
+    handle: u32
+}
+
+/// A stub to one Durable Object instance.
+pub struct DurableObjectStub {
+    handle: u32
+}
+
+/// Resolves the Durable Object namespace binding named `name`.
+pub fn Env.durable(e: Env, name: str) -> DurableObjectNamespace needs { Host } fails { Error } {
+    let handle = e.binding(BINDING_DO, name)
+    if handle == 0 {
+        fail Error.BindingMissing { name: name.clone() }
+    }
+    DurableObjectNamespace { handle: handle }
+}
+
+/// Gets the stub for the Durable Object named `name` (idFromName + get).
+pub fn DurableObjectNamespace.get(ns: DurableObjectNamespace, name: str) -> DurableObjectStub needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.do_get(ns.handle, std.bytes.of_str(name), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "do get returned no stub" }
+    }
+    let r = Reader.new(payload)
+    DurableObjectStub { handle: r.get_u32()? }
+}
+
+/// Sends `req` to the Durable Object instance.
+pub fn DurableObjectStub.fetch(stub: DurableObjectStub, req: Request) -> Response needs { Host } fails { Error } {
+    let w = Writer.new()
+    req.encode(mut w)
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.do_fetch(stub.handle, w.view(), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "do fetch returned no response" }
+    }
+    Response.decode(payload)?
+}
+
+/// Runs `sql` against the Durable Object's SQLite storage (no parameters) and returns the rows
+/// as JSON text.
+pub fn Storage.sql(st: Storage, sql: str) -> str needs { Host } fails { Error } {
+    let none: [workers.D1Value] = []
+    st.sql_with_params(sql, none)?
+}
+
+/// Runs `sql` with bound `params` and returns the rows as JSON text.
+pub fn Storage.sql_with_params(st: Storage, sql: str, params: [D1Value]) -> str needs { Host } fails { Error } {
+    let pw = Writer.new()
+    encode_d1_params(params, mut pw)
+    let encoded = pw.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.storage_sql(st.handle, std.bytes.of_str(sql), encoded, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "storage sql returned no rows" }
+    }
+    let r = Reader.new(payload)
+    r.get_str()?
+}
+
+/// Accepts `ws` with the Durable Object hibernation API (`ctx.acceptWebSocket`): the object may
+/// sleep while the connection stays open, and messages arrive at `worker_ws_message` /
+/// `worker_ws_close` (the same exports a Worker uses for WebSockets).
+pub fn DurableState.accept_websocket(s: DurableState, ws: WebSocket) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.do_accept_ws(s.handle, ws.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// The WebSockets currently accepted on this Durable Object (`ctx.getWebSockets()`).
+pub fn DurableState.web_sockets(s: DurableState) -> Vec<WebSocket> needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.do_get_websockets(s.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else { return Vec.new() }
+    let r = Reader.new(payload)
+    let count = r.get_u32()?
+    let sockets = Vec.with_capacity<WebSocket>(count.to_u64())
+    for _ in 0..count.to_u64() {
+        sockets.push(WebSocket { handle: r.get_u32()? })
+    }
+    sockets
+}

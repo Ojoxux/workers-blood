@@ -1,0 +1,70 @@
+namespace workers;
+
+/// A streamed response body. Created with `Env.stream`; the host returns the response to the
+/// client right away and keeps the handler running while it writes chunks.
+pub struct Stream {
+    handle: u32
+}
+
+/// Starts a streamed response with the given status and headers. The handler still returns a
+/// `Response`, but the host ignores it once a stream has been started.
+pub fn Env.stream(e: Env, status: u16, headers: Headers) -> Stream needs { Host } fails { Error } {
+    let hw = Writer.new()
+    headers.encode(mut hw)
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.stream_response(e.call, status, hw.view(), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "stream response returned no handle" }
+    }
+    let r = Reader.new(payload)
+    Stream { handle: r.get_u32()? }
+}
+
+/// Enqueues one chunk.
+pub fn Stream.write(s: Stream, chunk: [u8]) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.stream_write(s.handle, chunk, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Enqueues one UTF-8 chunk.
+pub fn Stream.write_text(s: Stream, chunk: str) -> () needs { Host } fails { Error } {
+    s.write(std.bytes.of_str(chunk))?
+}
+
+/// Ends the stream.
+pub fn Stream.close(s: Stream) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.stream_close(s.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// The next chunk of a readable stream (the request body when the host streams request bodies),
+/// or `None` at the end.
+pub fn Stream.read(s: Stream) -> Option<Vec<u8>> needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.stream_read(s.handle, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    match reply {
+        Reply.None => .None
+        Reply.Ok { payload } => .Some(payload)
+    }
+}
+
+/// The next chunk decoded as UTF-8, or `None` at the end or when it is not UTF-8.
+pub fn Stream.read_text(s: Stream) -> Option<str> needs { Host } fails { Error } {
+    let .Some(chunk) = s.read()? else { return .None }
+    let .Ok(text) = try std.text.from_utf8(chunk) else { return .None }
+    .Some(text)
+}

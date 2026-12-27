@@ -1,0 +1,36 @@
+namespace workers;
+
+/// True when the client has disconnected (`ctx` request signal aborted).
+pub fn Env.aborted(e: Env) -> bool needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.aborted(e.call, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let .Ok { payload } = parse_reply(out)? else {
+        fail Error.BadWire { message: "aborted returned no answer" }
+    }
+    if payload.len() == 0 { return false }
+    payload[0] != 0
+}
+
+/// Runs `handler` when the client disconnects. Register it from an `@export("worker_abort")`
+/// entry:
+///   workers.serve_abort(state, call, input, mut out) { env => on_abort(env) }
+/// The callback runs on its own invocation; its failures are logged, not returned.
+@inline
+pub fn serve_abort(
+    state: u64,
+    call: u32,
+    input: [u8],
+    mut out: [u8],
+    handler: (Env) -> Result<(), Error>,
+) -> u32 needs { Host } {
+    let _ = input
+    let resp = match handler(Env.new(call)) {
+        .Ok(_) => Response.empty(200)
+        .Err(e) => Response.error(500, e.message())
+    }
+    let w = Writer.new()
+    resp.encode(mut w)
+    store_reply(state, move w.finish(), mut out)
+}

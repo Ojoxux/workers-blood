@@ -1,0 +1,10 @@
+/// A Durable Object counter written in Blood.
+Package {
+    name: "counter"
+    entry: "counter.main"
+    caps: []
+    deps: [Dep { name: "workers", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["wb_*", "worker_*"]
+    }
+}

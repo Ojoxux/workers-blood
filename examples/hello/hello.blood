@@ -1,0 +1,460 @@
+namespace hello;
+
+fn handle_kv(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let kv = env.kv("CACHE")?
+    let path = req.path()
+    if path == "/kv/list" {
+        let prefix = req.query("prefix") ?? ""
+        let opts = workers.KvListOptions.new()
+        opts.prefix = prefix
+        let page = kv.list(opts)?
+        let out = ""
+        for k in page.keys {
+            out.push("${k.name}\t${k.expiration}\t${k.metadata}\n")
+        }
+        return workers.Response.text(200, out)
+    }
+    let key = req.query("key") ?? ""
+    if key == "" { return workers.Response.text(400, "missing key") }
+    if req.method == "POST" || req.method == "PUT" {
+        kv.put(key, req.body)?
+        return workers.Response.text(201, "stored")
+    }
+    if req.method == "DELETE" {
+        kv.delete(key)?
+        return workers.Response.empty(204)
+    }
+    if path == "/kv/meta" {
+        let .Some(entry) = kv.get_with_metadata(key)? else { return workers.Response.text(404, "not found") }
+        let text = std.text.from_utf8(entry.value) ?? ""
+        return workers.Response.text(200, "$text|${entry.metadata}")
+    }
+    let got = match req.query("ttl") {
+        .Some(ttl_text) => {
+            let o = workers.KvGetOptions.new()
+            o.cache_ttl = (std.num.parse_u64(ttl_text) ?? 0u64).to_u32()
+            kv.get_text_with_options(key, o)?
+        }
+        .None => kv.get_text(key)?
+    }
+    let .Some(value) = got else { return workers.Response.text(404, "not found") }
+    workers.Response.text(200, value)
+}
+
+fn handle_r2(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let bucket = env.r2("BUCKET")?
+    let path = req.path()
+    if path == "/r2/list" {
+        let opts = workers.R2ListOptions.new()
+        opts.prefix = req.query("prefix") ?? ""
+        opts.include_metadata = true
+        let page = bucket.list(opts)?
+        let out = ""
+        for o in page.objects {
+            out.push("${o.key}\t${o.size}\t${o.http_metadata}\n")
+        }
+        return workers.Response.text(200, out)
+    }
+    if path == "/r2/delete_many" {
+        let names = (req.query("keys") ?? "").split(",")
+        bucket.delete_many(names)?
+        return workers.Response.empty(204)
+    }
+    let key = req.query("key") ?? ""
+    if key == "" { return workers.Response.text(400, "missing key") }
+    if req.method == "POST" || req.method == "PUT" {
+        let opts = workers.R2PutOptions.new()
+        opts.content_type = req.header("content-type") ?? ""
+        opts.only_if_etag_matches = req.query("ifmatch") ?? ""
+        let stored = bucket.put_with_options(key, req.body, opts)?
+        return workers.Response.text(201, stored.etag)
+    }
+    if req.method == "DELETE" {
+        bucket.delete(key)?
+        return workers.Response.empty(204)
+    }
+    if path == "/r2/head" {
+        let .Some(o) = bucket.head(key)? else { return workers.Response.text(404, "not found") }
+        return workers.Response.text(200, "${o.size}:${o.etag}")
+    }
+    let gopts = workers.R2GetOptions.new()
+    gopts.only_if_etag = req.query("etag") ?? ""
+    gopts.range_offset = std.num.parse_u64(req.query("offset") ?? "") ?? 0u64
+    gopts.range_length = std.num.parse_u64(req.query("length") ?? "") ?? 0u64
+    gopts.suffix = std.num.parse_u64(req.query("suffix") ?? "") ?? 0u64
+    let .Some(entry) = bucket.get_with_options(key, gopts)? else { return workers.Response.text(404, "not found") }
+    let resp = workers.Response.new(200)
+    resp.body = entry.body
+    let ct = entry.object.http_metadata
+    if ct.contains("text/") { resp.headers.set("content-type", "text/plain") }
+    resp
+}
+
+fn handle_d1(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let db = env.d1("DB")?
+    let path = req.path()
+    if path == "/d1/exec" {
+        let res = db.exec(req.text() ?? "")?
+        return workers.Response.text(200, "${res.count}:${res.duration}")
+    }
+    if path == "/d1/batch" {
+        let a = db.prepare("INSERT A")?
+        let b = db.prepare("INSERT B")?
+        let stmts: Vec<workers.D1Statement> = []
+        stmts.push(a)
+        stmts.push(b)
+        let results = db.batch(stmts)?
+        let out = ""
+        for res in results { out.push("${res.success}:${res.results_json}\n") }
+        return workers.Response.text(200, out)
+    }
+    let sql = req.query("sql") ?? ""
+    if sql == "" { return workers.Response.text(400, "missing sql") }
+    if path == "/d1/query" {
+        let stmt = db.prepare(sql)?
+        let name = req.query("name") ?? ""
+        let params: Vec<workers.D1Value> = []
+        params.push(workers.D1Value.text(name))
+        params.push(workers.D1Value.int(42))
+        let bound = stmt.bind(params)?
+        let res = bound.all()?
+        return workers.Response.text(200, res.results_json)
+    }
+    if path == "/d1/first" {
+        let stmt = db.prepare(sql)?
+        let .Some(row) = stmt.first()? else { return workers.Response.text(404, "no rows") }
+        return workers.Response.text(200, row)
+    }
+    if path == "/d1/raw" {
+        let stmt = db.prepare(sql)?
+        return workers.Response.text(200, stmt.raw()?)
+    }
+    if path == "/d1/rawcols" {
+        let stmt = db.prepare(sql)?
+        return workers.Response.text(200, stmt.raw_with_options(true)?)
+    }
+    if path == "/d1/firstcol" {
+        let stmt = db.prepare(sql)?
+        let col = req.query("col") ?? ""
+        let .Some(value) = stmt.first_column(col)? else { return workers.Response.text(404, "no rows") }
+        return workers.Response.text(200, value)
+    }
+    if path == "/d1/run" {
+        let stmt = db.prepare(sql)?
+        let res = stmt.run()?
+        return workers.Response.text(200, res.meta_json)
+    }
+    workers.Response.text(404, "unknown d1 route")
+}
+
+fn handle_queue(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let queue = env.queue("QUEUE")?
+    let path = req.path()
+    if path == "/queue/batch" {
+        let items: Vec<workers.QueueSendItem> = []
+        let a = workers.QueueSendItem.new(std.bytes.of_str("first"))
+        a.content_type = "text"
+        let b = workers.QueueSendItem.new(std.bytes.of_str("second"))
+        b.content_type = "text"
+        b.delay_seconds = 30
+        items.push(a)
+        items.push(b)
+        queue.send_batch(items)?
+        return workers.Response.text(202, "batched")
+    }
+    if req.method == "POST" {
+        let opts = workers.QueueSendOptions.new()
+        opts.content_type = "text"
+        opts.delay_seconds = 5
+        queue.send_with_options(std.bytes.of_str(req.text() ?? ""), opts)?
+        return workers.Response.text(202, "queued")
+    }
+    workers.Response.text(200, "queue route")
+}
+
+// Blood bug workaround: a function that mixes suspending calls with Stream ops must not be inlined
+// into its caller, or concurrent JSPI invocations trap with double_free.
+@inline(never)
+fn handle_body(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let _ = env
+    let .Some(stream) = req.body_stream() else {
+        let text = req.text() ?? ""
+        return workers.Response.text(200, "buffered:$text")
+    }
+    let out = ""
+    let chunks = 0u64
+    let reading = true
+    while reading {
+        let next = stream.read()?
+        if next is .Some(chunk) {
+            chunks += 1
+            out.push(std.text.from_utf8(chunk) ?? "")
+        } else {
+            reading = false
+        }
+    }
+    workers.Response.text(200, "streamed:${chunks}:$out")
+}
+
+@inline(never)
+fn handle_stream(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let headers = workers.Headers.new()
+    headers.set("content-type", "text/event-stream")
+    let s = env.stream(200, headers)?
+    s.write_text("data: one\n\n")?
+    let _ = workers.fetch_url("https://example.com/")?
+    s.write_text("data: two\n\n")?
+    s.close()?
+    workers.Response.empty(200)
+}
+
+fn handle_ws(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let .Some(ws) = req.websocket() else { return workers.Response.text(426, "upgrade required") }
+    ws.accept()?
+    ws.send("welcome to blood ws")?
+    workers.Response.empty(101)
+}
+
+fn on_ws_message(ws: workers.WebSocket, msg: workers.WsMessage) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        let text = msg.text() ?? "<binary>"
+        if text == "close" {
+            ws.close(1000, "bye")?
+        } else {
+            ws.send("echo: $text")?
+        }
+        ()
+    }
+}
+
+fn on_ws_close(ws: workers.WebSocket, close: workers.WsClose) -> Result<(), workers.Error> needs { workers.Host } {
+    let _ = ws
+    let _ = close
+    .Ok(())
+}
+
+fn handle(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let path = req.path()
+    if path == "/ws" {
+        return handle_ws(req, env)?
+    }
+    if path == "/stream" {
+        return handle_stream(req, env)?
+    }
+    if path == "/body" {
+        return handle_body(req, env)?
+    }
+    if path == "/rate" || path == "/cache" || path.starts_with("/workers-cache") || path == "/aborted" {
+        return handle_extras(req, env)?
+    }
+    if path == "/ai" || path.starts_with("/vectorize") || path.starts_with("/workflow") || path == "/hyperdrive" || path == "/email" || path == "/assets" {
+        return handle_bindings(req, env)?
+    }
+    if path.starts_with("/queue") {
+        return handle_queue(req, env)?
+    }
+    if path == "/kv" || path == "/kv/list" || path == "/kv/meta" {
+        return handle_kv(req, env)?
+    }
+    if path.starts_with("/r2") {
+        return handle_r2(req, env)?
+    }
+    if path.starts_with("/d1") {
+        return handle_d1(req, env)?
+    }
+    if path == "/echo" {
+        let body = req.text() ?? ""
+        return workers.Response.text(200, "echo: $body")
+    }
+    if path == "/fetch" {
+        let resp = workers.fetch_url("https://example.com/")?
+        return workers.Response.text(200, "fetched ${resp.body.len()} bytes")
+    }
+    if path == "/var" {
+        let name = req.query("name") ?? ""
+        let .Some(value) = env.var(name)? else { return workers.Response.text(404, "unset") }
+        return workers.Response.text(200, value)
+    }
+    if path == "/wait" {
+        workers.wait_until_fetch_url("https://example.com/background")?
+        return workers.Response.text(202, "started")
+    }
+    if path == "/svc" {
+        let svc = env.service("OTHER")?
+        let resp = svc.fetch(workers.Request.new("GET", "https://other.internal/hello"))?
+        let text = std.text.from_utf8(resp.body) ?? ""
+        return workers.Response.text(200, "service said: $text")
+    }
+    workers.Response.text(200, "hello from Blood on Workers")
+}
+
+@export("worker_open")
+pub fn wb_open() -> u64 { workers.open() }
+
+@export("worker_close")
+pub fn wb_close(handle: u64) { workers.close(handle) }
+
+@export("worker_out")
+pub fn wb_out(handle: u64, mut out: [u8]) -> u32 { workers.out(handle, mut out) }
+
+@export("worker_fetch")
+pub fn wb_fetch(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_fetch(state, call, input, mut out) { req, env => try handle(req, env) }
+}
+
+fn on_cron(ev: workers.ScheduledEvent, env: workers.Env) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        let kv = env.kv("CACHE")?
+        kv.put_text("last-cron", "${ev.cron}@${ev.scheduled_time}")?
+        ()
+    }
+}
+
+@export("worker_scheduled")
+pub fn wb_scheduled(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_scheduled(state, call, input, mut out) { ev, env => on_cron(ev, env) }
+}
+
+fn on_queue(batch: workers.QueueBatch, env: workers.Env) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        for m in batch.messages {
+            let text = m.text() ?? ""
+            if text == "retry-me" {
+                m.retry_with_delay(5)?
+            } else if text == "ignore-me" {
+                ()
+            } else {
+                m.ack()?
+            }
+        }
+        ()
+    }
+}
+
+@export("worker_queue")
+pub fn wb_queue(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_queue(state, call, input, mut out) { batch, env => on_queue(batch, env) }
+}
+
+fn on_tail(events: Vec<workers.TailEvent>, env: workers.Env) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        let kv = env.kv("CACHE")?
+        kv.put_text("tail", "${events.len()}")?
+        ()
+    }
+}
+
+@export("worker_tail")
+pub fn wb_tail(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_tail(state, call, input, mut out) { events, env => on_tail(events, env) }
+}
+
+@export("worker_ws_message")
+pub fn wb_ws_message(state: u64, call: u32, ws: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_ws_message(state, call, ws, input, mut out) { sock, msg => on_ws_message(sock, msg) }
+}
+
+@export("worker_ws_close")
+pub fn wb_ws_close(state: u64, call: u32, ws: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_ws_close(state, call, ws, input, mut out) { sock, close => on_ws_close(sock, close) }
+}
+
+pub fn main() {}
+
+fn handle_bindings(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let path = req.path()
+    if path == "/ai" {
+        let ai = env.ai("AI")?
+        let prompt = req.query("prompt") ?? "hi"
+        let result = ai.run("@cf/test/model", "{\"prompt\":\"$prompt\"}")?
+        return workers.Response.text(200, result)
+    }
+    if path == "/vectorize/query" {
+        let v = env.vectorize("VECTORIZE")?
+        return workers.Response.text(200, v.query("[0.1,0.2]", "{\"topK\":2}")?)
+    }
+    if path == "/vectorize/upsert" {
+        let v = env.vectorize("VECTORIZE")?
+        return workers.Response.text(200, v.upsert("[{\"id\":\"a\",\"values\":[0.1,0.2]}]")?)
+    }
+    if path == "/vectorize/delete" {
+        let v = env.vectorize("VECTORIZE")?
+        return workers.Response.text(200, v.delete_by_ids("[\"a\"]")?)
+    }
+    if path == "/vectorize/get" {
+        let v = env.vectorize("VECTORIZE")?
+        return workers.Response.text(200, v.get_by_ids("[\"a\"]")?)
+    }
+    if path == "/workflow/create" {
+        let wf = env.workflow("WORKFLOW")?
+        return workers.Response.text(200, wf.create("{\"x\":1}")?)
+    }
+    if path == "/workflow/get" {
+        let wf = env.workflow("WORKFLOW")?
+        return workers.Response.text(200, wf.get(req.query("id") ?? "")?)
+    }
+    if path == "/hyperdrive" {
+        return workers.Response.text(200, env.connection_string("HYPERDRIVE")?)
+    }
+    if path == "/email" {
+        let email = env.email("EMAIL")?
+        return workers.Response.text(200, email.send("{\"from\":\"a@example.com\",\"to\":\"b@example.com\",\"subject\":\"hi\",\"text\":\"body\"}")?)
+    }
+    if path == "/assets" {
+        let f = env.fetcher("ASSETS")?
+        let inner = workers.Request.new("GET", "https://assets.local/index.html")
+        let resp = f.fetch(inner)?
+        let text = std.text.from_utf8(resp.body) ?? ""
+        return workers.Response.text(200, "asset:${resp.status}:$text")
+    }
+    workers.Response.text(404, "unknown bindings route")
+}
+
+fn handle_extras(req: workers.Request, env: workers.Env) -> workers.Response needs { workers.Host } fails { workers.Error } {
+    let path = req.path()
+    if path == "/rate" {
+        let rl = env.rate_limit("RATE")?
+        let allowed = rl.limit(req.query("key") ?? "anon")?
+        if allowed { return workers.Response.text(200, "allowed") }
+        return workers.Response.text(429, "limited")
+    }
+    if path == "/cache" {
+        let cache = workers.Cache.default()?
+        if req.method == "DELETE" {
+            let removed = cache.delete(req)?
+            if removed { return workers.Response.text(200, "deleted") }
+            return workers.Response.text(404, "miss")
+        }
+        let hit = cache.match(req)?
+        if hit is .Some(resp) { return resp }
+        let fresh = workers.Response.text(200, "fresh")
+        cache.put(req, fresh)?
+        return fresh
+    }
+    if path == "/workers-cache/purge" {
+        env.cache_purge()?
+        return workers.Response.text(200, "purged")
+    }
+    if path == "/workers-cache/invalidate" {
+        env.cache_invalidate()?
+        return workers.Response.text(200, "invalidated")
+    }
+    if path == "/aborted" {
+        if env.aborted()? { return workers.Response.text(200, "aborted") }
+        return workers.Response.text(200, "live")
+    }
+    workers.Response.text(404, "unknown extras route")
+}
+
+fn on_abort(env: workers.Env) -> Result<(), workers.Error> needs { workers.Host } {
+    try {
+        let kv = env.kv("CACHE")?
+        kv.put_text("aborted", "1")?
+        ()
+    }
+}
+
+@export("worker_abort")
+pub fn wb_abort(state: u64, call: u32, input: [u8], mut out: [u8]) -> u32 needs { workers.Host } {
+    workers.serve_abort(state, call, input, mut out) { env => on_abort(env) }
+}

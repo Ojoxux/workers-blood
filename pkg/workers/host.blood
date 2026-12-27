@@ -1,0 +1,154 @@
+namespace workers;
+
+/// Reply envelope tags shared with the JS host.
+pub const REPLY_OK: u8 = 0
+pub const REPLY_ERR: u8 = 1
+pub const REPLY_NONE: u8 = 2
+
+/// Initial size of the output buffer a host call passes down. Larger replies are stashed by the
+/// host and drained with `wb_drain`.
+pub const HOST_OUT_INITIAL: u64 = 512
+
+/// Low-level imports provided by the JS host. Every operation takes a trailing `mut out` buffer
+/// and returns the length of its reply envelope: when that exceeds `out.len()`, the host keeps
+/// the envelope and the caller drains it with `drain`.
+pub extern service Host {
+    fn drain(mut out: [u8]) -> u32 = "wb_drain"
+    fn fetch(req: [u8], mut out: [u8]) -> u32 = "wb_fetch"
+    fn var_get(name: [u8], mut out: [u8]) -> u32 = "wb_var_get"
+    fn env_get(call: u32, kind: u32, name: [u8]) -> u32 = "wb_env_get"
+    fn kv_get(handle: u32, key: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_kv_get"
+    fn kv_get_with_metadata(handle: u32, key: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_kv_get_with_metadata"
+    fn kv_put(handle: u32, key: [u8], value: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_kv_put"
+    fn kv_delete(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_kv_delete"
+    fn kv_list(handle: u32, opts: [u8], mut out: [u8]) -> u32 = "wb_kv_list"
+    fn r2_get(handle: u32, key: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_r2_get"
+    fn r2_head(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_r2_head"
+    fn r2_put(handle: u32, key: [u8], value: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_r2_put"
+    fn r2_delete(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_r2_delete"
+    fn r2_delete_many(handle: u32, keys: [u8], mut out: [u8]) -> u32 = "wb_r2_delete_many"
+    fn r2_list(handle: u32, opts: [u8], mut out: [u8]) -> u32 = "wb_r2_list"
+    fn d1_prepare(handle: u32, sql: [u8], mut out: [u8]) -> u32 = "wb_d1_prepare"
+    fn d1_bind(stmt: u32, params: [u8], mut out: [u8]) -> u32 = "wb_d1_bind"
+    fn d1_all(stmt: u32, mut out: [u8]) -> u32 = "wb_d1_all"
+    fn d1_run(stmt: u32, mut out: [u8]) -> u32 = "wb_d1_run"
+    fn d1_first(stmt: u32, mut out: [u8]) -> u32 = "wb_d1_first"
+    fn d1_first_column(stmt: u32, col: [u8], mut out: [u8]) -> u32 = "wb_d1_first_column"
+    fn d1_raw(stmt: u32, opts: [u8], mut out: [u8]) -> u32 = "wb_d1_raw"
+    fn d1_batch(handle: u32, stmts: [u8], mut out: [u8]) -> u32 = "wb_d1_batch"
+    fn d1_exec(handle: u32, sql: [u8], mut out: [u8]) -> u32 = "wb_d1_exec"
+    fn queue_send(handle: u32, body: [u8], opts: [u8], mut out: [u8]) -> u32 = "wb_queue_send"
+    fn queue_send_batch(handle: u32, items: [u8], mut out: [u8]) -> u32 = "wb_queue_send_batch"
+    fn queue_ack(msg: u32, mut out: [u8]) -> u32 = "wb_queue_ack"
+    fn queue_retry(msg: u32, delay: u64, mut out: [u8]) -> u32 = "wb_queue_retry"
+    fn wait_until_fetch(req: [u8], mut out: [u8]) -> u32 = "wb_wait_until_fetch"
+    fn ws_accept(ws: u32, mut out: [u8]) -> u32 = "wb_ws_accept"
+    fn ws_send(ws: u32, kind: u8, data: [u8], mut out: [u8]) -> u32 = "wb_ws_send"
+    fn ws_close(ws: u32, code: u16, reason: [u8], mut out: [u8]) -> u32 = "wb_ws_close"
+    fn stream_response(call: u32, status: u16, headers: [u8], mut out: [u8]) -> u32 = "wb_stream_response"
+    fn stream_write(stream: u32, data: [u8], mut out: [u8]) -> u32 = "wb_stream_write"
+    fn stream_close(stream: u32, mut out: [u8]) -> u32 = "wb_stream_close"
+    fn stream_read(stream: u32, mut out: [u8]) -> u32 = "wb_stream_read"
+    fn storage_get(state: u32, key: [u8], mut out: [u8]) -> u32 = "wb_storage_get"
+    fn storage_put(state: u32, key: [u8], json: [u8], mut out: [u8]) -> u32 = "wb_storage_put"
+    fn storage_get_bytes(state: u32, key: [u8], mut out: [u8]) -> u32 = "wb_storage_get_bytes"
+    fn storage_put_bytes(state: u32, key: [u8], value: [u8], mut out: [u8]) -> u32 = "wb_storage_put_bytes"
+    fn storage_delete(state: u32, key: [u8], mut out: [u8]) -> u32 = "wb_storage_delete"
+    fn storage_list(state: u32, opts: [u8], mut out: [u8]) -> u32 = "wb_storage_list"
+    fn storage_get_alarm(state: u32, mut out: [u8]) -> u32 = "wb_storage_get_alarm"
+    fn storage_set_alarm(state: u32, time_ms: u64, mut out: [u8]) -> u32 = "wb_storage_set_alarm"
+    fn storage_delete_alarm(state: u32, mut out: [u8]) -> u32 = "wb_storage_delete_alarm"
+    fn storage_delete_all(state: u32, mut out: [u8]) -> u32 = "wb_storage_delete_all"
+    fn do_get(ns: u32, name: [u8], mut out: [u8]) -> u32 = "wb_do_get"
+    fn do_fetch(stub: u32, req: [u8], mut out: [u8]) -> u32 = "wb_do_fetch"
+    fn service_fetch(svc: u32, req: [u8], mut out: [u8]) -> u32 = "wb_service_fetch"
+    fn storage_sql(state: u32, sql: [u8], params: [u8], mut out: [u8]) -> u32 = "wb_storage_sql"
+    fn do_accept_ws(state: u32, ws: u32, mut out: [u8]) -> u32 = "wb_do_accept_ws"
+    fn do_get_websockets(state: u32, mut out: [u8]) -> u32 = "wb_do_get_websockets"
+    fn service_rpc(svc: u32, method: [u8], args_json: [u8], mut out: [u8]) -> u32 = "wb_service_rpc"
+    fn do_rpc(stub: u32, method: [u8], args_json: [u8], mut out: [u8]) -> u32 = "wb_do_rpc"
+    fn ai_run(handle: u32, model: [u8], inputs_json: [u8], opts_json: [u8], mut out: [u8]) -> u32 = "wb_ai_run"
+    fn vectorize_query(handle: u32, vector_json: [u8], opts_json: [u8], mut out: [u8]) -> u32 = "wb_vectorize_query"
+    fn vectorize_insert(handle: u32, vectors_json: [u8], mut out: [u8]) -> u32 = "wb_vectorize_insert"
+    fn vectorize_upsert(handle: u32, vectors_json: [u8], mut out: [u8]) -> u32 = "wb_vectorize_upsert"
+    fn vectorize_delete_by_ids(handle: u32, ids_json: [u8], mut out: [u8]) -> u32 = "wb_vectorize_delete_by_ids"
+    fn vectorize_get_by_ids(handle: u32, ids_json: [u8], mut out: [u8]) -> u32 = "wb_vectorize_get_by_ids"
+    fn workflow_create(handle: u32, params_json: [u8], mut out: [u8]) -> u32 = "wb_workflow_create"
+    fn workflow_get(handle: u32, id: [u8], mut out: [u8]) -> u32 = "wb_workflow_get"
+    fn hyperdrive_connection(handle: u32, mut out: [u8]) -> u32 = "wb_hyperdrive_connection"
+    fn email_send(handle: u32, message_json: [u8], mut out: [u8]) -> u32 = "wb_email_send"
+    fn fetcher_fetch(handle: u32, req: [u8], mut out: [u8]) -> u32 = "wb_fetcher_fetch"
+    fn rate_limit(handle: u32, key: [u8], mut out: [u8]) -> u32 = "wb_rate_limit"
+    fn cache_open(name: [u8], mut out: [u8]) -> u32 = "wb_cache_open"
+    fn cache_match(handle: u32, req: [u8], mut out: [u8]) -> u32 = "wb_cache_match"
+    fn cache_put(handle: u32, req: [u8], resp: [u8], mut out: [u8]) -> u32 = "wb_cache_put"
+    fn cache_delete(handle: u32, req: [u8], mut out: [u8]) -> u32 = "wb_cache_delete"
+    fn cache_purge(call: u32, mut out: [u8]) -> u32 = "wb_cache_purge"
+    fn cache_invalidate(call: u32, mut out: [u8]) -> u32 = "wb_cache_invalidate"
+    fn aborted(call: u32, mut out: [u8]) -> u32 = "wb_aborted"
+}
+
+/// A parsed host reply envelope.
+pub enum Reply {
+    Ok { payload: Vec<u8> }
+    None
+}
+
+/// Completes a host call: truncates `out` when the reply fit, or drains the stashed envelope
+/// into a buffer of `needed` bytes.
+fn host_finish(mut out: Vec<u8>, needed: u32) needs { Host } {
+    let n = needed.to_u64()
+    if n <= out.len() {
+        out.resize_u8(n, 0)
+        return
+    }
+    out.clear()
+    out.resize_u8(n, 0)
+    let written = Host.drain(mut out.slice_mut(0, n))
+    out.resize_u8(written.to_u64(), 0)
+}
+
+/// Decodes a host reply envelope into a payload or a `workers.Error`.
+pub fn parse_reply(envelope: [u8]) -> Result<Reply, Error> {
+    if envelope.len() == 0 {
+        return .Err(Error.BadWire { message: "empty host reply" })
+    }
+    let tag = envelope[0]
+    if tag == REPLY_OK {
+        let payload = Vec.with_capacity<u8>(envelope.len() - 1)
+        for i in 1..envelope.len() { payload.push(envelope[i]) }
+        return .Ok(Reply.Ok { payload: payload })
+    }
+    if tag == REPLY_NONE {
+        return .Ok(Reply.None)
+    }
+    if tag == REPLY_ERR {
+        let r = Reader.new(envelope[1..])
+        let message = r.get_str() catch { _ => "malformed host error" }
+        return .Err(Error.Js { message: message })
+    }
+    .Err(Error.BadWire { message: "unknown reply tag $tag" })
+}
+
+/// Calls `wb_fetch` with an encoded request and returns the raw reply envelope.
+pub fn host_fetch(req: [u8]) -> Vec<u8> needs { Host } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.fetch(req, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    out
+}
+
+/// Calls `wb_var_get` and returns the raw reply envelope.
+pub fn host_var_get(name: str) -> Vec<u8> needs { Host } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.var_get(std.bytes.of_str(name), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    out
+}
+
+/// Calls `wb_env_get` for a binding of `kind` and returns its handle, or 0 when missing.
+pub fn host_env_get(call: u32, kind: u32, name: str) -> u32 needs { Host } {
+    Host.env_get(call, kind, std.bytes.of_str(name))
+}

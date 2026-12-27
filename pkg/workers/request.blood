@@ -1,0 +1,135 @@
+namespace workers;
+
+/// An incoming HTTP request, copied from the JS `Request` into Blood-owned values.
+pub struct Request {
+    pub method: str
+    pub url: str
+    pub headers: Headers
+    pub body: Vec<u8>
+    /// Handle of the WebSocket upgrade connection; 0 when the request is not one.
+    pub ws: u32
+    /// Handle of the readable request body stream; 0 when the host buffered the body.
+    stream: u32
+}
+
+pub fn Request.new(method: str, url: str) -> Request {
+    Request { method: method.clone(), url: url.clone(), headers: Headers.new(), body: Vec.new(), ws: 0, stream: 0 }
+}
+
+pub fn Request.header(r: Request, name: str) -> Option<str> {
+    r.headers.get(name)
+}
+
+/// The body decoded as UTF-8, or `None` when it is not valid UTF-8.
+pub fn Request.text(r: Request) -> Option<str> {
+    std.text.from_utf8(r.body.clone()) catch {
+        _ => return .None
+    }
+    return .Some(std.text.from_utf8(r.body.clone()) ?? "")
+}
+
+pub fn Request.encode(r: Request, mut w: Writer) {
+    w.put_str(r.method)
+    w.put_str(r.url)
+    r.headers.encode(mut w)
+    w.put_bytes(r.body)
+    w.put_u32(r.ws)
+    w.put_u32(r.stream)
+}
+
+pub fn Request.decode(data: [u8]) -> Request fails { Error } {
+    let r = Reader.new(data)
+    let method = r.get_str()?
+    let url = r.get_str()?
+    let headers = Headers.decode(mut r)?
+    let body = r.get_bytes()?
+    let ws_res = try r.get_u32()
+    let ws = ws_res.ok() ?? 0u32
+    let stream_res = try r.get_u32()
+    let stream = stream_res.ok() ?? 0u32
+    Request { method: method, url: url, headers: headers, body: body, ws: ws, stream: stream }
+}
+
+/// The path part of the URL: everything after the authority and before `?` or `#`.
+pub fn Request.path(r: Request) -> str {
+    let url = r.url
+    let start = 0u64
+    if url.starts_with("http://") {
+        start = 7
+        start = url.find_from("/", start) ?? url.len()
+    } else if url.starts_with("https://") {
+        start = 8
+        start = url.find_from("/", start) ?? url.len()
+    }
+    let end = url.len()
+    let q = url.find("?") ?? url.len()
+    if q < end { end = q }
+    let h = url.find("#") ?? url.len()
+    if h < end { end = h }
+    if start >= end { return "/" }
+    url[start..end]
+}
+
+/// The value of query parameter `name` in the request URL, or `None`.
+pub fn Request.query(r: Request, name: str) -> Option<str> {
+    let url = r.url.clone()
+    let found = try url.find("?")
+    let .Some(q) = found.ok() else { return .None }
+    let h = url.find("#") ?? url.len()
+    let end = if h < q { q } else { h }
+    let query = url[q + 1..end].clone()
+    for pair in query.split("&") {
+        let eq = pair.find("=") ?? pair.len()
+        if pair[0..eq] == name {
+            if eq == pair.len() { return .Some("") }
+            let raw = pair[eq + 1..pair.len()].clone()
+            return .Some(percent_decode(raw))
+        }
+    }
+    .None
+}
+
+fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// Decodes a URL query component: `+` becomes a space and `%XX` becomes its byte.
+/// Invalid escapes stay as written; a result that is not UTF-8 falls back to the input.
+pub fn percent_decode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    let len = s.len()
+    while i < len {
+        let b = s.byte(i)
+        if b == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else if b == '%' && i + 2 < len {
+            let hi = hex_value(s.byte(i + 1))
+            let lo = hex_value(s.byte(i + 2))
+            if hi.is_some() && lo.is_some() {
+                out.push_byte((hi ?? 0u8) * 16 + (lo ?? 0u8))
+                i += 3
+            } else {
+                out.push_byte(b)
+                i += 1
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    std.text.from_utf8(std.bytes.Bytes.into_vec(move out)) catch {
+        _ => s.clone()
+    }
+}
+
+/// The request body as a readable stream, when the host streams request bodies (the
+/// `streamRequestBody` host option); `None` when the body was buffered into `body`.
+pub fn Request.body_stream(r: Request) -> Option<Stream> {
+    if r.stream == 0 { return .None }
+    .Some(Stream { handle: r.stream })
+}

@@ -1,0 +1,42 @@
+namespace workers;
+
+fn ok_envelope(payload: [u8]) -> Vec<u8> {
+    let v = Vec.new<u8>()
+    v.push(REPLY_OK)
+    for b in payload { v.push(b) }
+    v
+}
+
+fn err_envelope(message: str) -> Vec<u8> {
+    let w = Writer.new()
+    w.put_u8(REPLY_ERR)
+    w.put_str(message)
+    w.finish()
+}
+
+test "reply ok carries the payload" {
+    let reply = parse_reply(ok_envelope([1, 2, 3]))?
+    let .Ok { payload } = reply else { assert false; return }
+    assert payload == [1, 2, 3]
+}
+
+test "reply none has no payload" {
+    let reply = parse_reply([REPLY_NONE])?
+    assert reply is .None
+}
+
+test "reply err becomes a js error with the message" {
+    let reply = parse_reply(err_envelope("kaboom"))
+    let .Err(e) = reply else { assert false }
+    assert e.message() == "host error: kaboom"
+}
+
+test "reply with unknown tag is a bad wire error" {
+    let reply = parse_reply([9])
+    assert reply.is_err()
+}
+
+test "empty envelope is a bad wire error" {
+    let empty: [u8] = []
+    assert (parse_reply(empty)).is_err()
+}

@@ -1,0 +1,16 @@
+namespace workers;
+
+/// Errors surfaced to Worker handlers. Host-side failures keep the JS message.
+pub enum Error {
+    BadWire { message: str }
+    Js { message: str }
+    BindingMissing { name: str }
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        Error.BadWire { message } => "bad wire data: $message"
+        Error.Js { message } => "host error: $message"
+        Error.BindingMissing { name } => "binding not found: $name"
+    }
+}

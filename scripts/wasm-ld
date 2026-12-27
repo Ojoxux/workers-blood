@@ -1,0 +1,4 @@
+#!/bin/sh
+# Blood has no wasm-only Link flags, so `--allow-undefined` (needed for the Host imports) is added
+# here instead of in package.blood, where it would also be passed to native clang during tests.
+exec wasm-ld --allow-undefined "$@"

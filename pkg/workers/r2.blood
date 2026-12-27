@@ -1,0 +1,269 @@
+namespace workers;
+
+/// An R2 bucket binding.
+pub struct R2Bucket {
+    handle: u32
+}
+
+/// Metadata of one stored object.
+pub struct R2Object {
+    pub key: str
+    pub size: u64
+    pub etag: str
+    /// Upload time in unix milliseconds; 0 when unknown.
+    pub uploaded: u64
+    /// JSON text of the HTTP metadata; empty when none.
+    pub http_metadata: str
+    /// JSON text of the custom metadata; empty when none.
+    pub custom_metadata: str
+}
+
+/// An object together with its bytes.
+pub struct R2ObjectBody {
+    pub object: R2Object
+    pub body: Vec<u8>
+}
+
+/// Options for `R2Bucket.put`. Empty strings and zeros mean "not set".
+pub struct R2PutOptions {
+    pub content_type: str
+    pub cache_control: str
+    pub content_disposition: str
+    pub content_encoding: str
+    pub content_language: str
+    /// JSON object text; empty for none.
+    pub custom_metadata: str
+    /// Conditional writes: only store when the current object's etag matches.
+    pub only_if_etag_matches: str
+    /// Conditional writes: only store when the current object's etag does not match.
+    pub only_if_etag_does_not_match: str
+    /// Conditional writes: only store when the current object was uploaded before this
+    /// unix millisecond time.
+    pub only_if_uploaded_before: u64
+    /// Conditional writes: only store when the current object was uploaded after this
+    /// unix millisecond time.
+    pub only_if_uploaded_after: u64
+}
+
+pub fn R2PutOptions.new() -> R2PutOptions {
+    R2PutOptions {
+        content_type: ""
+        cache_control: ""
+        content_disposition: ""
+        content_encoding: ""
+        content_language: ""
+        custom_metadata: ""
+        only_if_etag_matches: ""
+        only_if_etag_does_not_match: ""
+        only_if_uploaded_before: 0
+        only_if_uploaded_after: 0
+    }
+}
+
+/// Options for `R2Bucket.list`.
+pub struct R2ListOptions {
+    pub prefix: str
+    /// 0 uses the host default (1000).
+    pub limit: u32
+    pub cursor: str
+    pub delimiter: str
+    /// Ask the host to include httpMetadata and customMetadata on each object.
+    pub include_metadata: bool
+}
+
+pub fn R2ListOptions.new() -> R2ListOptions {
+    R2ListOptions { prefix: "", limit: 0, cursor: "", delimiter: "", include_metadata: false }
+}
+
+pub struct R2List {
+    pub objects: Vec<R2Object>
+    pub truncated: bool
+    pub cursor: str
+    pub delimited_prefixes: Vec<str>
+}
+
+/// Resolves the R2 bucket binding named `name`.
+pub fn Env.r2(e: Env, name: str) -> R2Bucket needs { Host } fails { Error } {
+    let handle = e.binding(BINDING_R2, name)
+    if handle == 0 {
+        fail Error.BindingMissing { name: name.clone() }
+    }
+    R2Bucket { handle: handle }
+}
+
+pub fn R2Object.encode(o: R2Object, mut w: Writer) {
+    w.put_str(o.key)
+    w.put_u64(o.size)
+    w.put_str(o.etag)
+    w.put_u64(o.uploaded)
+    w.put_str(o.http_metadata)
+    w.put_str(o.custom_metadata)
+}
+
+pub fn R2Object.decode(mut r: Reader) -> R2Object fails { Error } {
+    let key = r.get_str()?
+    let size = r.get_u64()?
+    let etag = r.get_str()?
+    let uploaded = r.get_u64()?
+    let http_metadata = r.get_str()?
+    let custom_metadata = r.get_str()?
+    R2Object {
+        key: key
+        size: size
+        etag: etag
+        uploaded: uploaded
+        http_metadata: http_metadata
+        custom_metadata: custom_metadata
+    }
+}
+
+/// Options for `R2Bucket.get_with_options`. Empty strings and zeros mean "not set".
+pub struct R2GetOptions {
+    /// Only return the object when its etag matches.
+    pub only_if_etag: str
+    /// Only return the object when uploaded after this unix millisecond time.
+    pub only_if_uploaded_after: u64
+    /// Byte range start; used when `range_length` > 0.
+    pub range_offset: u64
+    /// Byte range length; 0 means the whole object.
+    pub range_length: u64
+    /// Last `suffix` bytes of the object; takes precedence over the range.
+    pub suffix: u64
+}
+
+pub fn R2GetOptions.new() -> R2GetOptions {
+    R2GetOptions { only_if_etag: "", only_if_uploaded_after: 0, range_offset: 0, range_length: 0, suffix: 0 }
+}
+
+/// The object and its bytes, or `None` when `key` does not exist.
+pub fn R2Bucket.get(b: R2Bucket, key: str) -> Option<R2ObjectBody> needs { Host } fails { Error } {
+    b.get_with_options(key, R2GetOptions.new())?
+}
+
+/// The object and its bytes with explicit options, or `None` when it does not exist or a
+/// precondition failed.
+pub fn R2Bucket.get_with_options(b: R2Bucket, key: str, opts: R2GetOptions) -> Option<R2ObjectBody> needs { Host } fails { Error } {
+    let ow = Writer.new()
+    ow.put_str(opts.only_if_etag)
+    ow.put_u64(opts.only_if_uploaded_after)
+    ow.put_u64(opts.range_offset)
+    ow.put_u64(opts.range_length)
+    ow.put_u64(opts.suffix)
+    let opt_bytes = ow.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.r2_get(b.handle, std.bytes.of_str(key), opt_bytes, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else { return .None }
+    let r = Reader.new(payload)
+    let object = R2Object.decode(mut r)?
+    let body = r.get_bytes()?
+    .Some(R2ObjectBody { object: object, body: body })
+}
+
+/// The metadata of `key`, or `None` when it does not exist. Does not read the body.
+pub fn R2Bucket.head(b: R2Bucket, key: str) -> Option<R2Object> needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.r2_head(b.handle, std.bytes.of_str(key), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else { return .None }
+    let r = Reader.new(payload)
+    .Some(R2Object.decode(mut r)?)
+}
+
+/// Stores `value` under `key` with default options and returns the stored object's metadata.
+pub fn R2Bucket.put(b: R2Bucket, key: str, value: [u8]) -> R2Object needs { Host } fails { Error } {
+    b.put_with_options(key, value, R2PutOptions.new())?
+}
+
+/// Stores `value` under `key` with explicit options and returns the stored object's metadata.
+pub fn R2Bucket.put_with_options(b: R2Bucket, key: str, value: [u8], opts: R2PutOptions) -> R2Object needs { Host } fails { Error } {
+    let ow = Writer.new()
+    ow.put_str(opts.content_type)
+    ow.put_str(opts.cache_control)
+    ow.put_str(opts.content_disposition)
+    ow.put_str(opts.content_encoding)
+    ow.put_str(opts.content_language)
+    ow.put_str(opts.custom_metadata)
+    ow.put_str(opts.only_if_etag_matches)
+    ow.put_str(opts.only_if_etag_does_not_match)
+    ow.put_u64(opts.only_if_uploaded_before)
+    ow.put_u64(opts.only_if_uploaded_after)
+    let opt_bytes = ow.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.r2_put(b.handle, std.bytes.of_str(key), value, opt_bytes, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "r2 put returned no object" }
+    }
+    let r = Reader.new(payload)
+    R2Object.decode(mut r)?
+}
+
+/// Deletes `key`.
+pub fn R2Bucket.delete(b: R2Bucket, key: str) -> () needs { Host } fails { Error } {
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.r2_delete(b.handle, std.bytes.of_str(key), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Deletes several keys in one call.
+pub fn R2Bucket.delete_many(b: R2Bucket, keys: [str]) -> () needs { Host } fails { Error } {
+    let kw = Writer.new()
+    kw.put_u32(keys.len().to_u32())
+    for key in keys {
+        kw.put_str(key)
+    }
+    let encoded = kw.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.r2_delete_many(b.handle, encoded, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// Lists objects, one page at a time.
+pub fn R2Bucket.list(b: R2Bucket, opts: R2ListOptions) -> R2List needs { Host } fails { Error } {
+    let ow = Writer.new()
+    ow.put_str(opts.prefix)
+    ow.put_u32(opts.limit)
+    ow.put_str(opts.cursor)
+    ow.put_str(opts.delimiter)
+    ow.put_bool(opts.include_metadata)
+    let opt_bytes = ow.finish()
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.r2_list(b.handle, opt_bytes, mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let reply = parse_reply(out)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "r2 list returned no payload" }
+    }
+    R2List.decode(payload)?
+}
+
+pub fn R2List.decode(data: [u8]) -> R2List fails { Error } {
+    let r = Reader.new(data)
+    let count = r.get_u32()?
+    let objects = Vec.with_capacity<R2Object>(count.to_u64())
+    for _ in 0..count.to_u64() {
+        objects.push(R2Object.decode(mut r)?)
+    }
+    let truncated = r.get_bool()?
+    let cursor = r.get_str()?
+    let pcount = r.get_u32()?
+    let prefixes = Vec.with_capacity<str>(pcount.to_u64())
+    for _ in 0..pcount.to_u64() {
+        prefixes.push(r.get_str()?)
+    }
+    R2List { objects: objects, truncated: truncated, cursor: cursor, delimited_prefixes: prefixes }
+}

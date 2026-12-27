@@ -1,0 +1,37 @@
+namespace workers;
+
+/// Fetches `req` through the host's global `fetch`. With JSPI the wasm stack suspends until the
+/// JS promise settles, so this reads like an ordinary call.
+pub fn fetch(req: Request) -> Response needs { Host } fails { Error } {
+    let w = Writer.new()
+    req.encode(mut w)
+    let envelope = host_fetch(w.view())
+    let reply = parse_reply(envelope)?
+    let .Ok { payload } = reply else {
+        fail Error.BadWire { message: "fetch returned no response" }
+    }
+    Response.decode(payload)?
+}
+
+/// A GET request for `url`.
+pub fn fetch_url(url: str) -> Response needs { Host } fails { Error } {
+    fetch(Request.new("GET", url))?
+}
+
+/// Starts `fetch(req)` without waiting for it. The host registers the request with
+/// `ctx.waitUntil`, so the Worker stays alive until it settles.
+pub fn wait_until_fetch(req: Request) -> () needs { Host } fails { Error } {
+    let w = Writer.new()
+    req.encode(mut w)
+    let out = Vec.filled<u8>(HOST_OUT_INITIAL, 0)
+    let cap = out.len()
+    let n = Host.wait_until_fetch(w.view(), mut out.slice_mut(0, cap))
+    host_finish(mut out, n)
+    let _ = parse_reply(out)?
+    ()
+}
+
+/// A GET request for `url`, started without waiting for it (see `wait_until_fetch`).
+pub fn wait_until_fetch_url(url: str) -> () needs { Host } fails { Error } {
+    wait_until_fetch(Request.new("GET", url))?
+}
